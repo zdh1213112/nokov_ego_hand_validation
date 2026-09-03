@@ -27,13 +27,22 @@ OUTPUT_DIR="${SESSION_DIR}/synchronization"
 if [[ -f "${EGO_DIR}/recording.mcap" ]]; then
   EGO_MCAP="${EGO_DIR}/recording.mcap"
 else
-  mapfile -d '' MCAP_FILES < <(find "${EGO_DIR}" -maxdepth 1 -type f -name '*.mcap' -print0)
+  mapfile -d '' MCAP_FILES < <(
+    find "${EGO_DIR}" -maxdepth 1 -type f -name '*.mcap' \
+      ! -name '*_ego_vio.mcap' -print0
+  )
   if [[ ${#MCAP_FILES[@]} -ne 1 ]]; then
-    echo "error: ego/ must contain recording.mcap or exactly one .mcap file" >&2
+    echo "error: ego/ must contain recording.mcap or exactly one raw .mcap file" >&2
+    echo "       derived *_ego_vio.mcap files are ignored" >&2
+    if [[ ${#MCAP_FILES[@]} -gt 0 ]]; then
+      printf 'raw MCAP candidate: %s\n' "${MCAP_FILES[@]}" >&2
+    fi
     exit 2
   fi
   EGO_MCAP="${MCAP_FILES[0]}"
 fi
+
+echo "Raw EGO MCAP: ${EGO_MCAP}"
 
 "${PYTHON_RUN}" "${SCRIPT_DIR}/synchronize_ego_imu_nokov.py" \
   --ego-mcap "${EGO_MCAP}" \

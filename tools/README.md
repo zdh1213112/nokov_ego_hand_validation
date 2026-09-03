@@ -50,6 +50,32 @@ conda activate nokov-ego-validation
 ./tools/list_nokov_assets_linux.sh 10.1.1.198
 ```
 
+若能读取资产描述但实时帧始终为 `0`，先在 XINGYING 的“数据广播”中：
+
+1. 暂停 Live/Play；
+2. 将网卡地址选为有线 NOKOV 网卡（本机现场为 `10.1.1.198`）；
+3. 选择“组播”并勾选“使用 SDK”；
+4. 重新启动 Live/Play，再运行环境检查。
+
+若 XINGYING 与 Python SDK 客户端都运行在同一台 Linux 主机，并且组播模式仍然只
+能读取资产描述而没有实时帧：暂停 Play，关闭“启用 SDK”，把“模式”从“组播”改为
+“单播”，重新开启 SDK，再恢复 Play。同机采集优先使用单播，避免厂商服务关闭组播
+回环时数据无法返回本机客户端。
+
+Linux SDK 必须在 `Initialize()` 前注册回调，本项目入口已经按此顺序处理。若 UFW
+的入站策略为 `DROP`，只允许专用相机网卡接收 NOKOV 子网流量（同时覆盖相机响应、
+广播发现和 SDK 默认组播 `239.239.239.52`）：
+
+```bash
+sudo ufw allow in on enp8s0 from 10.1.1.0/24
+```
+
+本机厂商桌面入口 `/usr/share/applications/XINGYING.desktop` 使用 `sudo` 启动；当前
+Linux 构建需要管理员权限才能正常连接镜头。因此应关闭已有实例后统一使用
+`./tools/launch_xingying_linux.sh`，脚本默认采用与桌面入口相同的 `sudo` 模式。
+只有确认另一套 XINGYING 构建不需要管理员权限时，才使用
+`XINGYING_USE_SUDO=0 ./tools/launch_xingying_linux.sh`。
+
 只采集头环刚体，不采 Hand(24)：
 
 ```bash
@@ -156,7 +182,7 @@ capture_nokov_30s.cmd
 
 ```text
 launch_xingying_linux.sh
-    以当前 Linux 桌面用户启动 XINGYING，设置 Qt runtime 并防止重复启动。
+    按本机厂商桌面入口的 sudo 模式启动 XINGYING，并检查网卡、UFW、重复实例和残留采集进程。
 
 setup_nokov_linux.sh
     使用 environment.yml 创建统一的 Conda 采集和后处理环境。

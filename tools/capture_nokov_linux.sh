@@ -15,6 +15,7 @@ right_hand="Body1_Right"
 duration="0"
 start_delay="5"
 queue_size="1024"
+multicast_address=""
 
 usage() {
   cat <<'EOF'
@@ -30,6 +31,7 @@ Options:
   --duration SECONDS          0 means until Ctrl+C; default: 0
   --start-delay SECONDS       default: 5
   --queue-size N              default: 1024
+  --multicast-address GROUP   override SDK multicast group (normally unset)
   -h, --help
 
 Run list_nokov_assets_linux.sh first and use the exact live asset names.
@@ -47,6 +49,7 @@ while [[ $# -gt 0 ]]; do
     --duration) duration="${2:-}"; shift 2 ;;
     --start-delay) start_delay="${2:-}"; shift 2 ;;
     --queue-size) queue_size="${2:-}"; shift 2 ;;
+    --multicast-address) multicast_address="${2:-}"; shift 2 ;;
     -h|--help) usage; exit 0 ;;
     *) echo "error: unknown option: $1" >&2; usage >&2; exit 2 ;;
   esac
@@ -90,6 +93,9 @@ command=(
 )
 if [[ -f "${SDK_WHEEL}" ]]; then
   command+=(--sdk-wheel "${SDK_WHEEL}")
+fi
+if [[ -n "${multicast_address}" ]]; then
+  command+=(--multicast-address "${multicast_address}")
 fi
 if [[ "${mode}" == "rigid" ]]; then
   command+=(--rigid-only)

@@ -129,14 +129,16 @@ python3 tools/capture_nokov_hand24.py \
 
 ## 3. 启动并检查 Linux XINGYING
 
-推荐以当前桌面用户启动：
+推荐使用项目包装脚本启动。该脚本默认匹配本机厂商桌面入口，以 `sudo` 运行
+XINGYING（采集 Python 本身仍使用普通用户）：
 
 ```bash
 cd /home/zdh/nokov_ego_hand_validation
 ./tools/launch_xingying_linux.sh
 ```
 
-脚本会正确使用 `/run/user/<uid>` 作为 Qt 运行目录，并阻止重复启动第二个 SDK Server。若厂商安装路径不同：
+脚本会设置 Qt 运行目录，并阻止重复启动第二个 SDK Server 或在采集客户端仍运行时
+重启。若厂商安装路径不同：
 
 ```bash
 XINGYING_BIN=/实际路径/XINGYING ./tools/launch_xingying_linux.sh
@@ -213,7 +215,7 @@ sessions/SESSION_NAME/
 
 ```bash
 ./tools/capture_nokov_linux.sh \
-  --session session_bimanual_20260827_001 \
+  --session session_bimanual_20260903_001 \
   --mode bimanual \
   --server 10.1.1.198 \
   --head-rigidbody head_rigidbody \

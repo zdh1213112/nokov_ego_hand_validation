@@ -19,6 +19,7 @@ import queue
 import sys
 import threading
 import time
+import traceback
 from typing import Any
 import zipfile
 
@@ -78,6 +79,14 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--duration", type=float, default=30.0, help="seconds; 0 records until Ctrl+C")
     parser.add_argument("--start-delay", type=float, default=0.0)
     parser.add_argument("--queue-size", type=int, default=512)
+    parser.add_argument(
+        "--no-frame-warning", type=float, default=3.0, metavar="SECONDS",
+        help="print Linux SDK/Data Broadcast diagnostics after this many seconds without a frame; 0 disables",
+    )
+    parser.add_argument(
+        "--multicast-address",
+        help="override the SDK multicast group before Initialize (normally leave unset)",
+    )
     parser.add_argument("--list-only", action="store_true", help="list live assets without recording")
     parser.add_argument(
         "--interactive-events", action="store_true",
@@ -131,6 +140,32 @@ def load_sdk(wheel_path: Path):
             "VC_redist.x64.exe; also verify that Python and the SDK are both 64-bit. "
             f"Original error: {exc}"
         ) from exc
+
+
+def initialize_sdk_client(
+    client: Any,
+    server: str,
+    data_callback: Any,
+    multicast_address: str | None = None,
+) -> None:
+    """Configure the stream callback first, then connect the NOKOV client."""
+    callback_result = client.PySetDataCallback(data_callback, None)
+    if callback_result != 0:
+        raise RuntimeError(
+            f"PySetDataCallback before Initialize failed with code {callback_result}"
+        )
+    if multicast_address:
+        multicast_result = client.PySetMulticastAddress(
+            multicast_address.encode("utf-8")
+        )
+        if multicast_result != 0:
+            raise RuntimeError(
+                f"PySetMulticastAddress({multicast_address!r}) failed with code "
+                f"{multicast_result}"
+            )
+    result = client.Initialize(server.encode("utf-8"))
+    if result != 0:
+        raise RuntimeError(f"SDK connection to {server} failed with code {result}")
 
 
 SDK_MISSING_COORDINATE_LIMIT = 1_000_000.0
@@ -311,8 +346,15 @@ def write_events(path: Path, events: list[dict[str, Any]]) -> None:
 
 def main() -> int:
     args = parse_args()
-    if args.duration < 0 or args.start_delay < 0 or args.queue_size < 8:
-        print("[FAIL] duration/start-delay must be non-negative and queue-size >= 8", file=sys.stderr)
+    if (
+        args.duration < 0 or args.start_delay < 0 or args.no_frame_warning < 0
+        or args.queue_size < 8
+    ):
+        print(
+            "[FAIL] duration/start-delay/no-frame-warning must be non-negative "
+            "and queue-size >= 8",
+            file=sys.stderr,
+        )
         return 2
     if args.rigid_only and args.hand_markerset:
         print("[FAIL] --rigid-only cannot be combined with --hand-markerset", file=sys.stderr)
@@ -344,12 +386,29 @@ def main() -> int:
             print(f"  {path}", file=sys.stderr)
         return 2
 
+    # NOKOV's Linux sample installs the data callback before Initialize().  On
+    # Linux, Initialize starts the stream receiver and installing the callback
+    # afterwards can leave the control connection working (descriptions are
+    # readable) while delivering zero mocap frames.  A dispatcher lets us obey
+    # that required order before the full recorder callback can be configured.
+    callback_dispatch: dict[str, Any] = {"handler": None, "startup_frames": 0}
+
+    def sdk_data_callback(frame_pointer: Any, user_data: Any) -> None:
+        handler = callback_dispatch["handler"]
+        if handler is None:
+            callback_dispatch["startup_frames"] += 1
+            return
+        handler(frame_pointer, user_data)
+
     client = sdk.PySDKClient()
     version = tuple(int(value) for value in client.PyNokovVersion())
     print(f"NOKOV SDK version: {'.'.join(map(str, version))}")
-    result = client.Initialize(args.server.encode("utf-8"))
-    if result != 0:
-        print(f"[FAIL] SDK connection to {args.server} failed with code {result}", file=sys.stderr)
+    try:
+        initialize_sdk_client(
+            client, args.server, sdk_data_callback, args.multicast_address
+        )
+    except RuntimeError as exc:
+        print(f"[FAIL] {exc}", file=sys.stderr)
         return 2
     print(f"Connected to XINGYING/NOKOV: {args.server}")
 
@@ -386,11 +445,12 @@ def main() -> int:
     sentinel = object()
     writer = CsvWriterThread(output, packet_queue, sentinel)
     state = {
-        "accepting": True,
+        "accepting": False,
         "previous_frame": None,
         "callback_frames": 0,
         "dropped_frames": 0,
         "callback_errors": 0,
+        "last_callback_error": None,
         "observed_marker_counts": {},
         "observed_head_marker_ids": set(),
     }
@@ -538,6 +598,11 @@ def main() -> int:
         except Exception:
             with state_lock:
                 state["callback_errors"] += 1
+                state["last_callback_error"] = traceback.format_exc()
+
+    # The native SDK continues calling sdk_data_callback, whose target can now
+    # be switched without re-registering a ctypes callback after Initialize.
+    callback_dispatch["handler"] = data_callback
 
     if args.start_delay:
         print(f"Waiting {args.start_delay:.1f} seconds before recording...")
@@ -546,13 +611,7 @@ def main() -> int:
     started_unix_ns = time.time_ns()
     events = [{"event": "capture_started", "perf_ns": started_perf_ns, "unix_ns": started_unix_ns, "note": ""}]
     writer.start()
-    callback_result = client.PySetDataCallback(data_callback, None)
-    if callback_result != 0:
-        state["accepting"] = False
-        packet_queue.put(sentinel)
-        writer.join()
-        print(f"[FAIL] PySetDataCallback failed with code {callback_result}", file=sys.stderr)
-        return 2
+    state["accepting"] = True
     print(f"Recording to: {output}")
     print("Press Ctrl+C to stop.")
     try:
@@ -572,15 +631,32 @@ def main() -> int:
         else:
             deadline = time.monotonic() + args.duration if args.duration > 0 else None
             last_printed = -1
+            no_frame_warning_printed = False
             while deadline is None or time.monotonic() < deadline:
                 time.sleep(0.1)
-                elapsed = int((time.perf_counter_ns() - started_perf_ns) / 1e9)
+                elapsed_seconds = (time.perf_counter_ns() - started_perf_ns) / 1e9
+                elapsed = int(elapsed_seconds)
                 if elapsed != last_printed:
                     last_printed = elapsed
                     print(
                         f"  {elapsed:4d}s | frames={state['callback_frames']} "
                         f"queue_drops={state['dropped_frames']} callback_errors={state['callback_errors']}",
                         end="\r", flush=True,
+                    )
+                if (
+                    not no_frame_warning_printed
+                    and args.no_frame_warning > 0
+                    and elapsed_seconds >= args.no_frame_warning
+                    and state["callback_frames"] == 0
+                ):
+                    no_frame_warning_printed = True
+                    print(
+                        "\n[WARN] SDK control connection is live, but no mocap stream "
+                        "frames arrived. In XINGYING open Data Broadcast, select the "
+                        "10.1.1.x NIC, enable 'Use SDK', then stop/start Live/Play. "
+                        "When XINGYING and this client run on the same Linux host, "
+                        "disable SDK, change Mode from Multicast to Unicast, enable "
+                        "SDK again, then resume Play."
                     )
     except KeyboardInterrupt:
         events.append({
@@ -656,8 +732,10 @@ def main() -> int:
         "head_marker_ids": head_marker_ids,
         "rows": writer.counts,
         "callback_frames": state["callback_frames"],
+        "startup_callback_frames": callback_dispatch["startup_frames"],
         "queue_dropped_frames": state["dropped_frames"],
         "callback_errors": state["callback_errors"],
+        "last_callback_error": state["last_callback_error"],
         "hardware_synchronized_with_ego": False,
         "raw_xingying_cap_recorded_separately": False,
         "files": {
@@ -680,6 +758,8 @@ def main() -> int:
     )
     print(json.dumps(metadata, ensure_ascii=False, indent=2))
     if writer.counts["frames"] == 0:
+        if state["last_callback_error"]:
+            print(state["last_callback_error"], file=sys.stderr)
         print("[FAIL] no mocap frames were received", file=sys.stderr)
         return 2
     if state["dropped_frames"]:
