@@ -3,6 +3,25 @@
 本目录包含 Linux XINGYING/NOKOV 实时采集、NOKOV 导出检查、EGO 输出检查和 session 完整性检查。
 所有默认路径均相对于项目根目录计算，移动整个项目后仍可运行。
 
+本目录是兼容命令面，功能按“采集 → 预检 → 同步 → 标定 → 融合 → 诊断 → 验收”理解。
+完整的职责、命名和数据归属见 [`docs/project_structure_zh.md`](../docs/project_structure_zh.md)。
+当前坐标链诊断优先使用统一入口：
+
+```bash
+./tools/run_coordinate_diagnostics.sh \
+  --session-dir sessions/session_head_sync_004 \
+  --camera camera2 \
+  --calibration-frame-index 152 \
+  --preview-count 8 \
+  --render-videos
+```
+
+统一回归测试使用：
+
+```bash
+./tools/run_regression_tests.sh
+```
+
 ## Commands
 
 项目自检：
@@ -183,6 +202,12 @@ refine_nokov_marker_camera_alignment.py
     使用 RGB 画面中手套反光球的亮斑，对诊断链做相机局部 SE(3) 修正；分别渲染
     Hand(24) 物理 marker 和 NOKOV skeleton_segments 识别点。结果仅是图像辅助诊断，
     不会替换正式手眼标定。
+
+run_coordinate_diagnostics.sh
+    统一串联坐标链候选诊断和反光球图像辅助 SE(3) 修正，自动使用 session 的标准路径。
+
+run_regression_tests.sh
+    统一运行 Python 编译检查、采集/同步/空间/相机核心测试、Double-Sphere 测试和 Git 空白检查。
 
 inspect_nokov_hand_export.py
     检查 TRC、C3D 或 SDK CSV 的点名、数量、帧率和缺失率。

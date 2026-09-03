@@ -2,6 +2,9 @@
 
 在一台 Linux 工作站上运行 XINGYING、采集 NOKOV 头环刚体与左右手 Hand(24)，并对 DAS-Ego TF 卡 MCAP 完成时间同步、VIO 空间手眼标定及后续 WiLoR 21 点真值评价准备。
 
+项目已经包含多个阶段和实验性诊断工具，建议先阅读[项目结构与标准工作流](docs/project_structure_zh.md)，
+再按阶段调用入口；文档索引见 [docs/README.md](docs/README.md)。
+
 当前已经用真实设备和数据打通：
 
 - XINGYING/NOKOV 90 Hz SDK 数据采集；
@@ -458,11 +461,15 @@ IMU -> Ego：[-imu_z, +imu_x, -imu_y]
 │   ├── capture_nokov_hand24.py
 │   ├── synchronize_ego_imu_nokov.py
 │   ├── run_ego_nokov_alignment.py
+│   ├── run_coordinate_diagnostics.sh
+│   ├── run_regression_tests.sh
 │   └── render_nokov_wilor_camera_alignment.py
 └── vendor/                    # 厂商 SDK；被 Git 忽略
 ```
 
 每个 session 只能对应一次 NOKOV 录制、一次 EGO 录制、一次佩戴和一套现场标定。
+`tools/` 为兼容命令面，按阶段使用入口；不要把生成的视频、图片或报告放回代码目录。
+详细分层见 [项目结构与标准工作流](docs/project_structure_zh.md)。
 
 ## 11. GitHub 发布
 
@@ -477,6 +484,9 @@ git ls-files | grep -E '\.(mcap|cap|c3d|trc|ckpt|pt|pkl|whl|so|exe)$' \
 旧 Windows 脚本仍保留用于兼容，但不再是主流程：[Windows 部署兼容文档](docs/github_and_nokov_windows_deployment_zh.md)。
 
 ## 12. 详细文档
+
+- [项目结构与标准工作流](docs/project_structure_zh.md)
+- [文档导航](docs/README.md)
 
 - [头环刚体—IMU 时间同步](docs/head_rigidbody_imu_time_sync_zh.md)
 - [2026-08-27 四组真实数据结果](docs/head_sync_dataset_results_20260827.md)
