@@ -225,9 +225,13 @@ diagnose_nokov_coordinate_chain.py
     使用--render-videos时还会输出轴修正版、拟合修正版和三联前后对比视频。
 
 refine_nokov_marker_camera_alignment.py
-    使用 RGB 画面中手套反光球的亮斑，对诊断链做相机局部 SE(3) 修正；分别渲染
-    Hand(24) 物理 marker 和 NOKOV skeleton_segments 识别点。结果仅是图像辅助诊断，
-    不会替换正式手眼标定。
+    旧的单帧图像辅助诊断器。它会用一帧亮斑做局部 SE(3) 修正，不应用作最终外参，
+    也不应用它输出的、只统计近邻命中点的误差判断整段投影质量。
+
+calibrate_nokov_camera_multiframe.py
+    推荐的相机投影标定器。直接使用多帧 RGB 反光球与同步 NOKOV Hand(24) 建立
+    3D--2D 对应，按“空间拟合/时间选择/最终留出”三组帧求固定
+    T_camera_head_rigidbody；报告全部留出对应点误差和检测/关联覆盖率，并可输出完整视频。
 
 run_coordinate_diagnostics.sh
     统一串联坐标链候选诊断和反光球图像辅助 SE(3) 修正，自动使用 session 的标准路径。
@@ -260,7 +264,25 @@ test_camera_alignment_core.py
     回归检查Double-Sphere投影、90/30 Hz Marker插值和无序双手中心关联。
 ```
 
-对已经生成坐标链诊断的 session，可进一步检查反光球是否真正落在 RGB 手套上：
+对反光球清晰可见的 session，推荐直接做多帧标定和留出帧验证：
+
+```bash
+conda run --no-capture-output -n ego-hand env \
+  PYTHONPATH="$PWD/tools:$PWD/ego_wilor/scripts" \
+  python tools/calibrate_nokov_camera_multiframe.py \
+  --session-dir sessions/SESSION_NAME \
+  --dataset sessions/SESSION_NAME/visualization/normalized_multiview_300 \
+  --hand-eye-json sessions/SESSION_NAME/calibration/T_nokov_ego_vio_provisional.json \
+  --camera camera2 \
+  --output-dir sessions/SESSION_NAME/visualization/camera2_multiframe_groundtruth \
+  --render-video
+```
+
+`T_camera_head_rigidbody_multiframe.json` 保存 camera2 外参、可供其他 GEN 相机复用的
+`T_raw_imu_head_rigidbody`、时间微调、留出帧误差及关联覆盖率。两段视频分别是最终叠加和
+物理初值/多帧结果的左右对比。
+
+以下旧单帧命令仅保留给诊断和历史结果复现，不作为最终投影：
 
 ```bash
 python3 tools/refine_nokov_marker_camera_alignment.py \
@@ -279,8 +301,7 @@ python3 tools/refine_nokov_marker_camera_alignment.py \
 实际球心；`camera2_marker_skeleton_refined_alignment.mp4` 同时显示三种点位；
 `camera2_before_after_marker_refinement.mp4` 用左右两列对比图像辅助修正前后结果。
 静态预览包含 `--preview-count` 个时间采样，另加校准帧（若校准帧不在采样中）。
-该方法依赖 RGB 中反光球可见，且只修正当前相机的诊断链，正式使用前仍应以独立
-标定板/Marker 外参验证。
+该旧方法依赖单帧对应，可能把检测或关联误差吸收到外参中；不要把它生成的视频当作真值。
 
 后续 Hand(24) 真值评价仍待实现：
 

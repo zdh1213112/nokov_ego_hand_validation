@@ -32,6 +32,10 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dataset", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument(
+        "--cameras", nargs="+",
+        help="camera subset to process (default: every camera in the dataset)",
+    )
     parser.add_argument("--checkpoint", type=Path, default=PROJECT_ROOT / "models/wilor/wilor_final.ckpt")
     parser.add_argument("--model-config", type=Path, default=PROJECT_ROOT / "models/wilor/model_config.yaml")
     parser.add_argument("--detector", type=Path, default=PROJECT_ROOT / "models/wilor/detector.pt")
@@ -340,7 +344,15 @@ def main() -> int:
     rows = rows[: args.max_frames or None]
     if not rows:
         raise ValueError("multiview dataset contains no selected frames")
-    cameras = tuple(manifest["camera_ids"])
+    available_cameras = tuple(manifest["camera_ids"])
+    cameras = tuple(dict.fromkeys(args.cameras or available_cameras))
+    unknown_cameras = sorted(set(cameras) - set(available_cameras))
+    if unknown_cameras:
+        raise ValueError(
+            "unknown cameras: " + ", ".join(unknown_cameras)
+        )
+    if not cameras:
+        raise ValueError("at least one camera must be selected")
     camera_confidences = {camera: args.confidence for camera in cameras}
     for value in args.camera_confidence:
         try:

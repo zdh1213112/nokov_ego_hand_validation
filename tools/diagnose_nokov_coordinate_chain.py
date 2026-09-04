@@ -268,7 +268,7 @@ def choose_preview_indices(
         index
         for index, row in enumerate(rows)
         if index in cost_by_index
-        and len(ego_pixels(accepted.get(int(row["sync_index"])), camera_id)) == 2
+        and len(ego_pixels(accepted.get(int(row["sync_index"])), camera_id)) >= 1
     ]
     if not eligible:
         return []
@@ -545,7 +545,7 @@ def main() -> int:
         if result is None or not rigid["valid"][index]:
             continue
         ego_2d = ego_pixels(result, args.camera)
-        if len(ego_2d) == 2 and representative_index is None:
+        if len(ego_2d) >= 1 and representative_index is None:
             representative_index = index
         centers = center_pair(
             marker_points[index], marker_valid[index],

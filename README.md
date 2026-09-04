@@ -434,6 +434,26 @@ python3 tools/render_nokov_wilor_camera_alignment.py \
 
 注意：NOKOV 物理 Marker 与 WiLoR 解剖关节不逐点对应。该视频用于检查整体时空对齐，不直接计算24→21逐关节误差。
 
+若目标是把 NOKOV 手套反光球作为相机像素真值，不要使用 WiLoR 手中心拟合或旧的
+单帧亮斑修正。使用多帧 3D--2D 标定器直接求固定的头部刚体到相机外参，并在未参与
+空间拟合和时间选择的帧上验收：
+
+```bash
+conda run --no-capture-output -n ego-hand env \
+  PYTHONPATH="$PWD/tools:$PWD/ego_wilor/scripts" \
+  python tools/calibrate_nokov_camera_multiframe.py \
+  --session-dir sessions/SESSION_NAME \
+  --dataset sessions/SESSION_NAME/visualization/normalized_multiview_300 \
+  --hand-eye-json sessions/SESSION_NAME/calibration/T_nokov_ego_vio_provisional.json \
+  --camera camera2 \
+  --output-dir sessions/SESSION_NAME/visualization/camera2_multiframe_groundtruth \
+  --render-video
+```
+
+输出 JSON 同时提供 `T_camera_head_rigidbody` 和 `T_raw_imu_head_rigidbody`。后一矩阵可结合
+各相机的 `T_base_camera` 把同一头部外参投到其他 GEN 相机。当前 session 内的图像辅助
+结果仍应通过另一段独立采集复核后，才作为跨 session 可复用外参。
+
 ## 9. 坐标系约定
 
 ```text
