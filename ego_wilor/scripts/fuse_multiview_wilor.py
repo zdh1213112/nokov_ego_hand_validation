@@ -258,6 +258,7 @@ def _serialize_hand(
                 "bbox_xyxy": hand["bbox_xyxy"],
                 "confidence": hand["confidence"],
                 "detector_is_right": hand.get("detector_is_right"),
+                "hypothesis_is_right": hand.get("is_right"),
                 "joints_2d": hand["joints_2d"],
                 "inlier_joint_count": int(
                     result["inlier_mask"][:, result["cameras"].index(camera)].sum()

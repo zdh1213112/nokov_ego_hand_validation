@@ -7,6 +7,7 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 import csv
 import gc
+import hashlib
 import json
 from pathlib import Path
 import sys
@@ -26,6 +27,14 @@ from wilor.datasets.utils import (  # noqa: E402
     expand_to_aspect_ratio,
     generate_image_patch_cv2,
 )
+
+
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 def parse_args() -> argparse.Namespace:
@@ -493,6 +502,10 @@ def main() -> int:
         "schema_version": 1,
         "stage": "wilor_multiview_dual_hypothesis",
         "dataset": str(dataset),
+        "detector": {
+            "path": str(args.detector.resolve()),
+            "sha256": _sha256(args.detector),
+        },
         "camera_ids": list(cameras),
         "frame_count": len(rows),
         "hypotheses_per_detection": 2,

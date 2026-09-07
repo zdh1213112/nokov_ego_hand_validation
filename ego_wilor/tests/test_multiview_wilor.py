@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 import sys
+from types import SimpleNamespace
 import unittest
 
 import numpy as np
@@ -13,7 +14,13 @@ sys.path.insert(0, str(SCRIPTS))
 from camera_models import project_points
 from ego_data.calibration import CameraCalibration
 from fuse_multiview_wilor import triangulate_ransac
-from fuse_multiview_wilor_guided import _match_camera, _ordered_hand_pairs
+from fuse_multiview_wilor_guided import (
+    _assign_physical_identity,
+    _complete_camera_assignment,
+    _match_camera,
+    _ordered_hand_pairs,
+    _split_anchors_conflict,
+)
 from normalize_multiview_recording import synchronize_rows
 
 
@@ -84,6 +91,70 @@ class MultiviewWilorTests(unittest.TestCase):
         self.assertLess(errors[0], 1e-9)
         self.assertLess(errors[1], 1e-9)
         self.assertEqual(_ordered_hand_pairs([0, 1], groups, "strict"), [(0, 1)])
+
+    def test_geometry_repair_ignores_bad_raw_handedness_without_reusing_box(self):
+        camera = ds_camera("camera0", -0.09)
+        left_points = np.tile(np.asarray([-0.08, -0.02, 0.70]), (21, 1))
+        right_points = np.tile(np.asarray([0.09, -0.01, 0.72]), (21, 1))
+        left_pixels, _ = project_points(
+            camera, left_points - camera.T_base_camera[:3, 3]
+        )
+        right_pixels, _ = project_points(
+            camera, right_points - camera.T_base_camera[:3, 3]
+        )
+        false_pixels = left_pixels + np.asarray([300.0, -200.0])
+        groups = {
+            0: {
+                0: {"detection_index": 0, "confidence": 0.9, "detector_is_right": 1, "joints_2d": left_pixels.tolist()},
+                1: {"detection_index": 0, "confidence": 0.9, "detector_is_right": 1, "joints_2d": false_pixels.tolist()},
+            },
+            1: {
+                0: {"detection_index": 1, "confidence": 0.8, "detector_is_right": 1, "joints_2d": false_pixels.tolist()},
+                1: {"detection_index": 1, "confidence": 0.8, "detector_is_right": 1, "joints_2d": right_pixels.tolist()},
+            },
+        }
+        args = SimpleNamespace(
+            max_side_detections=4,
+            association_threshold_px=55.0,
+            detector_handedness="repair",
+            detector_handedness_prior_px=1.0,
+        )
+        selected = {0: {}, 1: {}}
+        assigned, _ = _complete_camera_assignment(
+            groups, selected, {0: {"points": left_points}, 1: {"points": right_points}},
+            "camera0", camera, args,
+        )
+        self.assertEqual(assigned[0]["detection_index"], 0)
+        self.assertEqual(assigned[1]["detection_index"], 1)
+        self.assertEqual(assigned[0]["detector_is_right"], 1)
+
+    def test_split_anchor_conflict_detects_shared_box(self):
+        hand = {"detection_index": 3}
+        left = {"selected": {"camera1": hand}}
+        right = {"selected": {"camera1": hand, "camera4": {"detection_index": 0}}}
+        self.assertTrue(_split_anchors_conflict(left, right))
+
+    def test_physical_identity_uses_raw_imu_positive_x_for_left(self):
+        def result(side, x):
+            points = np.zeros((21, 3), dtype=np.float64)
+            points[:, 0] = x
+            return {"side": side, "points": points}
+        candidate = {
+            "cost": 0.0,
+            "results": [result(0, -0.2), result(1, 0.1)],
+            "selected": {0: {"camera0": {}}, 1: {"camera1": {}}},
+            "association_errors": {0: {}, 1: {}},
+            "anchor_cameras_by_side": {0: ["camera0", "camera2"], 1: ["camera1", "camera3"]},
+        }
+        args = SimpleNamespace(
+            temporal_identity_max_gap=30,
+            identity_lateral_margin_m=0.05,
+            max_temporal_wrist_step_m=0.12,
+            temporal_identity_weight=100.0,
+        )
+        assigned = _assign_physical_identity([candidate], None, 0, args)[0]
+        self.assertAlmostEqual(assigned["results"][0]["points"][0, 0], 0.1)
+        self.assertEqual(assigned["hypothesis_side_by_physical_side"], {0: 1, 1: 0})
 
 
 if __name__ == "__main__":

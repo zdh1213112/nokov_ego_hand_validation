@@ -12,6 +12,7 @@
 ## 采集与时间/空间标定
 
 - [头环刚体—IMU 时间同步](head_rigidbody_imu_time_sync_zh.md)
+- [PICO Motion Tracker—NOKOV 6DoF 真值系统开发与测试手册](pico_tracker_nokov_ground_truth_development_zh.md)
 - [2026-08-27 数据结果](head_sync_dataset_results_20260827.md)
 - [NOKOV 文件分析报告](nokov_file_analysis_report_zh.md)
 - [DAS-Ego IMU 坐标系](das_ego_imu_coordinate_system_zh.md)

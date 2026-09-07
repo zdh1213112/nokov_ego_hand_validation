@@ -45,8 +45,18 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--max-anchor-detections", type=int, default=3)
     parser.add_argument("--max-side-detections", type=int, default=4)
     parser.add_argument(
-        "--detector-handedness", choices=("strict", "ignore"), default="strict",
-        help="strict keeps detector.pt left/right identity through all fusion stages",
+        "--detector-handedness", choices=("strict", "repair", "ignore"), default="strict",
+        help=(
+            "strict trusts detector.pt identity; repair infers identity from the two "
+            "WiLoR chirality hypotheses and multiview geometry while retaining the raw "
+            "detector label for audit; ignore is the legacy unconstrained mode"
+        ),
+    )
+    parser.add_argument("--max-side-anchor-candidates", type=int, default=32)
+    parser.add_argument("--max-split-anchor-pairs", type=int, default=36)
+    parser.add_argument(
+        "--detector-handedness-prior-px", type=float, default=1.0,
+        help="small per-view cost for disagreeing with the raw detector label in repair mode",
     )
     parser.add_argument("--association-threshold-px", type=float, default=55.0)
     parser.add_argument("--anchor-threshold-px", type=float, default=60.0)
@@ -57,6 +67,15 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--temporal-recovery-gap", type=int, default=3)
     parser.add_argument("--temporal-association-threshold-px", type=float, default=90.0)
     parser.add_argument("--max-temporal-wrist-step-m", type=float, default=0.12)
+    parser.add_argument(
+        "--temporal-identity-weight", type=float, default=100.0,
+        help="cost per metre of same-side wrist motion between adjacent repaired frames",
+    )
+    parser.add_argument("--temporal-identity-max-gap", type=int, default=30)
+    parser.add_argument(
+        "--identity-lateral-margin-m", type=float, default=0.05,
+        help="when wrists differ by at least this raw-IMU X distance, larger X is physical left",
+    )
     parser.add_argument("--max-frames", type=int, default=0)
     return parser.parse_args()
 
@@ -74,6 +93,10 @@ def _complete_detections(
 def _detector_side(hand: dict[str, Any]) -> int | None:
     value = hand.get("detector_is_right")
     return None if value is None else int(value)
+
+
+def _hand_allowed(hand: dict[str, Any], side: int, handedness_mode: str) -> bool:
+    return handedness_mode != "strict" or _detector_side(hand) in (None, side)
 
 
 def _ordered_hand_pairs(
@@ -128,7 +151,7 @@ def _match_camera(
         ]
         for detection in detections:
             hand = groups[detection][side]
-            if handedness_mode == "strict" and _detector_side(hand) not in (None, side):
+            if not _hand_allowed(hand, side, handedness_mode):
                 continue
             error = _candidate_error(anchors[side]["points"], calibration, hand)
             if error <= threshold_px:
@@ -228,6 +251,303 @@ def _evaluate_anchor_assignment(
     }
 
 
+def _anchor_candidates_for_side(
+    side: int,
+    groups: dict[str, dict[int, dict[int, dict[str, Any]]]],
+    calibrations: dict[str, CameraCalibration],
+    cameras: tuple[str, ...],
+    preferred_anchors: tuple[str, str],
+    args: argparse.Namespace,
+) -> list[dict[str, Any]]:
+    """Build one-hand stereo seeds without requiring both hands in either view."""
+    candidates: list[dict[str, Any]] = []
+    complete = {
+        camera: _complete_detections(groups[camera], args.max_anchor_detections)
+        for camera in cameras
+    }
+    for camera_pair in itertools.combinations(cameras, 2):
+        for first_detection, second_detection in itertools.product(
+            complete[camera_pair[0]], complete[camera_pair[1]],
+        ):
+            first = groups[camera_pair[0]][first_detection][side]
+            second = groups[camera_pair[1]][second_detection][side]
+            if not all(
+                _hand_allowed(hand, side, args.detector_handedness)
+                for hand in (first, second)
+            ):
+                continue
+            selected = {camera_pair[0]: first, camera_pair[1]: second}
+            result = _triangulate_hand(
+                side, selected, calibrations, args.anchor_threshold_px, 2,
+            )
+            if result["valid_joints"] < args.min_valid_joints:
+                continue
+            raw_mismatches = sum(
+                _detector_side(hand) not in (None, side) for hand in selected.values()
+            )
+            preferred_missing = len(set(preferred_anchors) - set(camera_pair))
+            cost = (
+                result["median_px"]
+                + 0.2 * result["p95_px"]
+                + _anatomy_penalty(result["points"])
+                + 2.5 * preferred_missing
+                + (
+                    args.detector_handedness_prior_px * raw_mismatches
+                    if args.detector_handedness == "repair" else 0.0
+                )
+                - 0.5 * sum(float(hand.get("confidence", 0.0)) for hand in selected.values())
+            )
+            candidates.append({
+                "cost": float(cost),
+                "side": side,
+                "anchor_cameras": camera_pair,
+                "selected": selected,
+                "result": result,
+            })
+    candidates.sort(key=lambda item: item["cost"])
+    return candidates[: args.max_side_anchor_candidates]
+
+
+def _split_anchors_conflict(left: dict[str, Any], right: dict[str, Any]) -> bool:
+    common = set(left["selected"]) & set(right["selected"])
+    return any(
+        int(left["selected"][camera]["detection_index"])
+        == int(right["selected"][camera]["detection_index"])
+        for camera in common
+    )
+
+
+def _rank_split_anchor_pairs(
+    side_candidates: dict[int, list[dict[str, Any]]],
+    reference: dict[str, Any] | None,
+    sync_index: int,
+    args: argparse.Namespace,
+) -> list[tuple[dict[str, Any], dict[str, Any]]]:
+    previous = None
+    frame_gap = 0
+    if reference is not None:
+        frame_gap = sync_index - int(reference["sync_index"])
+        values = {
+            int(hand["side"]): np.asarray(hand["joints_base_m"], dtype=np.float64)[0]
+            for hand in reference["hands"]
+        }
+        if 1 <= frame_gap <= args.temporal_identity_max_gap and set(values) == {0, 1}:
+            previous = values
+    ranked = []
+    for left, right in itertools.product(side_candidates[0], side_candidates[1]):
+        if _split_anchors_conflict(left, right):
+            continue
+        score = float(left["cost"] + right["cost"])
+        if previous is not None:
+            wrists = [left["result"]["points"][0], right["result"]["points"][0]]
+            options = []
+            for source_by_side in ((0, 1), (1, 0)):
+                distances = [
+                    float(np.linalg.norm(wrists[source_by_side[side]] - previous[side]))
+                    for side in (0, 1)
+                ]
+                options.append((max(distances), sum(distances)))
+            largest, total = min(options)
+            if largest > args.max_temporal_wrist_step_m * frame_gap:
+                continue
+            score += args.temporal_identity_weight * total
+        ranked.append((score, left, right))
+    ranked.sort(key=lambda item: item[0])
+    return [(left, right) for _, left, right in ranked[: args.max_split_anchor_pairs]]
+
+
+def _complete_camera_assignment(
+    groups: dict[int, dict[int, dict[str, Any]]],
+    selected_by_side: dict[int, dict[str, dict[str, Any]]],
+    anchors: dict[int, dict[str, Any]],
+    camera_id: str,
+    calibration: CameraCalibration,
+    args: argparse.Namespace,
+) -> tuple[dict[int, dict[str, Any]], dict[int, float]]:
+    """Jointly fill missing identities in one camera without reusing a box."""
+    detections = _complete_detections(groups, args.max_side_detections)
+    choices: dict[int, list[tuple[int | None, float, dict[str, Any] | None]]] = {}
+    for side in (0, 1):
+        fixed = selected_by_side[side].get(camera_id)
+        if fixed is not None:
+            choices[side] = [(int(fixed["detection_index"]), 0.0, fixed)]
+            continue
+        values: list[tuple[int | None, float, dict[str, Any] | None]] = [
+            (None, args.association_threshold_px, None)
+        ]
+        for detection in detections:
+            hand = groups[detection][side]
+            if not _hand_allowed(hand, side, args.detector_handedness):
+                continue
+            error = _candidate_error(anchors[side]["points"], calibration, hand)
+            if error <= args.association_threshold_px:
+                prior = 0.0
+                if (
+                    args.detector_handedness == "repair"
+                    and _detector_side(hand) not in (None, side)
+                ):
+                    prior = args.detector_handedness_prior_px
+                values.append((detection, error + prior, hand))
+        choices[side] = values
+    options = []
+    for left, right in itertools.product(choices[0], choices[1]):
+        if left[0] is not None and left[0] == right[0]:
+            continue
+        matched = int(left[2] is not None) + int(right[2] is not None)
+        options.append((
+            left[1] + right[1] - 0.25 * args.association_threshold_px * matched,
+            left, right,
+        ))
+    if not options:
+        return {}, {}
+    _, left, right = min(options, key=lambda item: item[0])
+    assigned: dict[int, dict[str, Any]] = {}
+    errors: dict[int, float] = {}
+    for side, value in ((0, left), (1, right)):
+        if value[2] is not None:
+            assigned[side] = value[2]
+            errors[side] = float(value[1])
+    return assigned, errors
+
+
+def _evaluate_split_anchor_assignment(
+    left_anchor: dict[str, Any],
+    right_anchor: dict[str, Any],
+    groups: dict[str, dict[int, dict[int, dict[str, Any]]]],
+    calibrations: dict[str, CameraCalibration],
+    cameras: tuple[str, ...],
+    args: argparse.Namespace,
+) -> dict[str, Any]:
+    if _split_anchors_conflict(left_anchor, right_anchor):
+        return {"cost": float("inf")}
+    anchors = {0: left_anchor["result"], 1: right_anchor["result"]}
+    selected_by_side = {
+        0: dict(left_anchor["selected"]),
+        1: dict(right_anchor["selected"]),
+    }
+    association_errors: dict[int, dict[str, float]] = {0: {}, 1: {}}
+    for camera in cameras:
+        assigned, errors = _complete_camera_assignment(
+            groups[camera], selected_by_side, anchors, camera,
+            calibrations[camera], args,
+        )
+        for side, hand in assigned.items():
+            selected_by_side[side][camera] = hand
+            anchor = left_anchor if side == 0 else right_anchor
+            if camera not in anchor["selected"]:
+                association_errors[side][camera] = errors[side]
+    if any(len(selected_by_side[side]) < 2 for side in (0, 1)):
+        return {"cost": float("inf")}
+    results = [
+        _triangulate_hand(
+            side, selected_by_side[side], calibrations,
+            args.ransac_threshold_px, 2,
+        )
+        for side in (0, 1)
+    ]
+    missing = sum(21 - result["valid_joints"] for result in results)
+    extra_joint_support = sum(
+        int(np.maximum(result["inlier_counts"] - 2, 0).sum()) for result in results
+    )
+    matched_side_views = sum(len(selected_by_side[side]) - 2 for side in (0, 1))
+    cost = (
+        100.0 * missing
+        + sum(result["median_px"] + 0.2 * result["p95_px"] for result in results)
+        + sum(_anatomy_penalty(result["points"]) for result in results)
+        + 0.15 * (left_anchor["cost"] + right_anchor["cost"])
+        - 1.5 * extra_joint_support
+        - 4.0 * matched_side_views
+    )
+    wrists = [result["points"][0] for result in results]
+    if all(np.all(np.isfinite(wrist)) for wrist in wrists):
+        wrist_separation = float(np.linalg.norm(wrists[0] - wrists[1]))
+        if wrist_separation < 0.04:
+            return {"cost": float("inf")}
+    return {
+        "cost": float(cost),
+        "anchor_cameras": sorted(set(left_anchor["anchor_cameras"] + right_anchor["anchor_cameras"])),
+        "anchor_cameras_by_side": {
+            0: list(left_anchor["anchor_cameras"]),
+            1: list(right_anchor["anchor_cameras"]),
+        },
+        "selected": selected_by_side,
+        "results": results,
+        "association_errors": association_errors,
+    }
+
+
+def _assign_physical_identity(
+    candidates: list[dict[str, Any]], reference: dict[str, Any] | None,
+    sync_index: int, args: argparse.Namespace,
+) -> list[dict[str, Any]]:
+    """Resolve the unavoidable global chirality permutation without NOKOV truth.
+
+    GEN base is the raw IMU frame, whose +X axis points to the wearer's left.
+    The first accepted frame therefore initializes physical left as the track
+    with larger X.  Later frames preserve identity by minimum wrist motion.
+    """
+    previous = None
+    frame_gap = 0
+    if reference is not None:
+        frame_gap = sync_index - int(reference["sync_index"])
+        values = {
+            int(hand["side"]): np.asarray(hand["joints_base_m"], dtype=np.float64)[0]
+            for hand in reference["hands"]
+        }
+        if 1 <= frame_gap <= args.temporal_identity_max_gap and set(values) == {0, 1}:
+            previous = values
+    kept = []
+    for candidate in candidates:
+        wrists = [candidate["results"][index]["points"][0] for index in (0, 1)]
+        if not all(np.all(np.isfinite(wrist)) for wrist in wrists):
+            continue
+        lateral_separation = abs(float(wrists[0][0] - wrists[1][0]))
+        if lateral_separation >= args.identity_lateral_margin_m:
+            # Physical side 0 is left. Raw-IMU +X is the wearer's left.
+            source_by_side = (0, 1) if wrists[0][0] >= wrists[1][0] else (1, 0)
+            identity_cost = 0.0
+            identity_method = "raw_imu_positive_x_is_left_with_margin"
+        elif previous is not None:
+            options = []
+            max_step = args.max_temporal_wrist_step_m * frame_gap
+            for source_by_side in ((0, 1), (1, 0)):
+                distances = [
+                    float(np.linalg.norm(wrists[source_by_side[side]] - previous[side]))
+                    for side in (0, 1)
+                ]
+                options.append((sum(distances), max(distances), source_by_side))
+            total, largest, source_by_side = min(options, key=lambda item: item[0])
+            identity_cost = args.temporal_identity_weight * total
+            if largest > max_step:
+                continue
+            identity_method = "minimum_same_side_wrist_motion"
+        else:
+            continue
+        old_results = candidate["results"]
+        old_selected = candidate["selected"]
+        old_errors = candidate["association_errors"]
+        old_anchors = candidate["anchor_cameras_by_side"]
+        candidate["results"] = [old_results[source_by_side[side]] for side in (0, 1)]
+        candidate["selected"] = {
+            side: old_selected[source_by_side[side]] for side in (0, 1)
+        }
+        candidate["association_errors"] = {
+            side: old_errors[source_by_side[side]] for side in (0, 1)
+        }
+        candidate["anchor_cameras_by_side"] = {
+            side: old_anchors[source_by_side[side]] for side in (0, 1)
+        }
+        for side, result in enumerate(candidate["results"]):
+            result["side"] = side
+        candidate["hypothesis_side_by_physical_side"] = {
+            side: int(source_by_side[side]) for side in (0, 1)
+        }
+        candidate["identity_method"] = identity_method
+        candidate["cost"] += identity_cost
+        kept.append(candidate)
+    return kept
+
+
 def _quality_reasons(results: list[dict[str, Any]], args: argparse.Namespace) -> list[str]:
     reasons = []
     for result in results:
@@ -315,6 +635,14 @@ def _recover_from_reference(
     }
 def main() -> int:
     args = parse_args()
+    if (
+        args.max_side_anchor_candidates < 1
+        or args.max_split_anchor_pairs < 1
+        or args.temporal_identity_max_gap < 1
+        or args.identity_lateral_margin_m < 0
+        or args.detector_handedness_prior_px < 0
+    ):
+        raise ValueError("anchor candidate limits must be positive and handedness prior non-negative")
     if args.output.exists():
         raise FileExistsError(f"output already exists: {args.output}")
     dataset = args.dataset.resolve()
@@ -345,6 +673,88 @@ def main() -> int:
     reasons: Counter[str] = Counter()
     for sync_index in frame_ids:
         groups = {camera: _groups(prediction_rows[camera][sync_index]) for camera in cameras}
+        if args.detector_handedness == "repair":
+            side_candidates = {
+                side: _anchor_candidates_for_side(
+                    side, groups, calibrations, cameras, preferred_anchors, args,
+                )
+                for side in (0, 1)
+            }
+            if any(not side_candidates[side] for side in (0, 1)):
+                reason = "no_two_view_anchor_for_each_hand"
+                rejected.append({"sync_index": sync_index, "reason": reason})
+                reasons[reason] += 1
+                continue
+            split_anchor_pairs = _rank_split_anchor_pairs(
+                side_candidates, accepted[-1] if accepted else None, sync_index, args,
+            )
+            candidates = [
+                _evaluate_split_anchor_assignment(
+                    left, right, groups, calibrations, cameras, args,
+                )
+                for left, right in split_anchor_pairs
+            ]
+            candidates = [candidate for candidate in candidates if np.isfinite(candidate["cost"])]
+            candidates = _assign_physical_identity(
+                candidates, accepted[-1] if accepted else None, sync_index, args,
+            )
+            if not candidates:
+                reason = "temporal_identity_discontinuity"
+                rejected.append({"sync_index": sync_index, "reason": reason})
+                reasons[reason] += 1
+                continue
+            usable = [
+                candidate for candidate in candidates
+                if not _quality_reasons(candidate["results"], args)
+            ]
+            if not candidates:
+                reason = "no_nonconflicting_split_anchor_assignment"
+                rejected.append({"sync_index": sync_index, "reason": reason})
+                reasons[reason] += 1
+                continue
+            candidates.sort(key=lambda item: item["cost"])
+            usable.sort(key=lambda item: item["cost"])
+            best = usable[0] if usable else candidates[0]
+            quality_reasons = _quality_reasons(best["results"], args)
+            if quality_reasons:
+                rejected.append({"sync_index": sync_index, "reasons": quality_reasons})
+                reasons.update(quality_reasons)
+                continue
+            margin = usable[1]["cost"] - best["cost"] if len(usable) > 1 else None
+            hands = []
+            for side, result in enumerate(best["results"]):
+                side_anchors = tuple(best["anchor_cameras_by_side"][side])
+                hand = _serialize_hand(
+                    result, best["selected"][side], calibrations, side_anchors,
+                )
+                hand["association_error_px"] = best["association_errors"][side]
+                hand["fusion_mode"] = (
+                    "multiview_geometry_repaired"
+                    if len(best["selected"][side]) >= 3 else "stereo_geometry_repaired"
+                )
+                hand["identity_source"] = "raw_imu_lateral_axis_then_temporal_geometry"
+                hand["anchor_cameras"] = list(side_anchors)
+                hand["wilor_hypothesis_is_right"] = best["hypothesis_side_by_physical_side"][side]
+                for view in hand["views"].values():
+                    view["detector_is_right_raw"] = view.get("detector_is_right")
+                    view["wilor_hypothesis_is_right"] = view.get("hypothesis_is_right")
+                    view["associated_is_right"] = side
+                hands.append(hand)
+            accepted.append({
+                "sync_index": sync_index,
+                "anchor_cameras": best["anchor_cameras"],
+                "anchor_cameras_by_side": {
+                    str(side): best["anchor_cameras_by_side"][side] for side in (0, 1)
+                },
+                "assignment_cost": best["cost"],
+                "assignment_margin": margin,
+                "identity_source": "raw_imu_lateral_axis_then_temporal_geometry",
+                "identity_method": best["identity_method"],
+                "active_cameras": sorted(set().union(*(hand["camera_ids"] for hand in hands))),
+                "active_camera_count": len(set().union(*(hand["camera_ids"] for hand in hands))),
+                "hands": hands,
+            })
+            continue
         complete_by_camera = {
             camera: _complete_detections(groups[camera], args.max_anchor_detections)
             for camera in cameras
@@ -426,7 +836,11 @@ def main() -> int:
         })
     primary_accepted_count = len(accepted)
     temporal_recovered = []
-    if args.temporal_recovery_gap > 0 and accepted:
+    if (
+        args.temporal_recovery_gap > 0
+        and accepted
+        and args.detector_handedness != "repair"
+    ):
         references = sorted(accepted, key=lambda row: int(row["sync_index"]))
         remaining_rejected = []
         for rejection in rejected:
@@ -473,19 +887,32 @@ def main() -> int:
     ]
     multiview_hands = sum(hand["fusion_mode"] != "stereo_anchor" for hand in hands)
     anchor_pair_counts = Counter(
-        "+".join(row["anchor_cameras"]) for row in accepted
+        (
+            "|".join(
+                f"{side}:" + "+".join(row["anchor_cameras_by_side"][side])
+                for side in ("0", "1")
+            )
+            if "anchor_cameras_by_side" in row else "+".join(row["anchor_cameras"])
+        )
+        for row in accepted
     )
     camera_contribution_counts = Counter(
         camera
         for hand in hands for camera, view in hand["views"].items()
         if int(view.get("inlier_joint_count", 0)) > 0
     )
-    detector_handedness_mismatches = sum(
+    raw_detector_handedness_mismatches = sum(
         1
         for hand in hands for view in hand["views"].values()
         if int(view.get("inlier_joint_count", 0)) > 0
         and view.get("detector_is_right") is not None
         and int(view["detector_is_right"]) != int(hand["side"])
+    )
+    association_handedness_violations = sum(
+        1
+        for hand in hands for view in hand["views"].values()
+        if int(view.get("inlier_joint_count", 0)) > 0
+        and int(view.get("associated_is_right", hand["side"])) != int(hand["side"])
     )
     stereo_cross_view = [
         hand["stereo_baseline_comparison"]["cross_view_reprojection_median_px"]
@@ -513,7 +940,13 @@ def main() -> int:
         "camera_contribution_hand_counts": {
             camera: camera_contribution_counts.get(camera, 0) for camera in cameras
         },
-        "detector_handedness_mismatch_observation_count": detector_handedness_mismatches,
+        "detector_handedness_mismatch_observation_count": raw_detector_handedness_mismatches,
+        "raw_detector_handedness_mismatch_observation_count": raw_detector_handedness_mismatches,
+        "association_handedness_violation_count": association_handedness_violations,
+        "identity_source": (
+            "raw_imu_lateral_axis_then_temporal_geometry"
+            if args.detector_handedness == "repair" else "detector_is_right"
+        ),
         "processed_frame_count": len(frame_ids),
         "accepted_frame_count": len(accepted),
         "primary_accepted_frame_count": primary_accepted_count,
@@ -555,6 +988,12 @@ def main() -> int:
             "temporal_recovery_gap": args.temporal_recovery_gap,
             "temporal_association_threshold_px": args.temporal_association_threshold_px,
             "detector_handedness": args.detector_handedness,
+            "max_side_anchor_candidates": args.max_side_anchor_candidates,
+            "max_split_anchor_pairs": args.max_split_anchor_pairs,
+            "detector_handedness_prior_px": args.detector_handedness_prior_px,
+            "temporal_identity_weight": args.temporal_identity_weight,
+            "temporal_identity_max_gap": args.temporal_identity_max_gap,
+            "identity_lateral_margin_m": args.identity_lateral_margin_m,
         },
     }
     (output / "summary.json").write_text(

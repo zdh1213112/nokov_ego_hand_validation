@@ -219,6 +219,10 @@ render_nokov_wilor_camera_alignment.py
     把时间同步后的NOKOV左右手24点和EGO/WiLoR左右手21点投到同一GEN原始相机画面，
     输出视频、预览图、逐帧CSV和空间投影诊断报告。
 
+analyze_wilor_nokov_motion.py
+    使用严格多视角融合结果统计五个指尖的二维/三维误差和整手质心平移误差，
+    输出NOKOV/WiLoR同步双画面视频、指尖轨迹、整手轨迹、图表和CSV/JSON。
+
 diagnose_nokov_coordinate_chain.py
     逐层检查NOKOV世界、头环刚体、VIO body、GEN base、相机光学系和Double-Sphere投影，
     对比漏变换/矩阵正逆/轴重标定候选并输出四宫格、曲线、逐帧CSV与诊断JSON；
@@ -232,6 +236,16 @@ calibrate_nokov_camera_multiframe.py
     推荐的相机投影标定器。直接使用多帧 RGB 反光球与同步 NOKOV Hand(24) 建立
     3D--2D 对应，按“空间拟合/时间选择/最终留出”三组帧求固定
     T_camera_head_rigidbody；报告全部留出对应点误差和检测/关联覆盖率，并可输出完整视频。
+
+evaluate_wilor_against_nokov.py
+    使用同步 NOKOV 物理球参考评价 WiLoR 的 camera2 2D 预测和可选的六目 3D 融合，
+    输出逐帧、逐关节、手指弯曲角误差及评价视频。正式 3D 评价直接使用融合文件报告的
+    `side`，不会借助 NOKOV 纠正左右身份；`--fusion-identity-mode oracle` 只用于诊断。
+
+六目 detector 左右分类在反光手套上失效时，融合器可使用
+`--detector-handedness repair`：左右手分别选择跨相机锚点，用多视角几何关联检测框，
+再按 GEN raw IMU `+X` 指向佩戴者左侧的约定和腕点时序连续性确定物理身份。原始
+`detector_is_right` 会保留为审计字段，不参与硬过滤。
 
 run_coordinate_diagnostics.sh
     统一串联坐标链候选诊断和反光球图像辅助 SE(3) 修正，自动使用 session 的标准路径。
