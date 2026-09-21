@@ -1,7 +1,13 @@
 #!/usr/bin/env python3
-"""Small regression tests for SDK numeric-validity handling."""
+"""Small regression tests for NOKOV capture helpers."""
 
-from capture_nokov_hand24 import initialize_sdk_client, numeric_valid
+from argparse import Namespace
+
+from capture_nokov_hand24 import (
+    initialize_sdk_client,
+    numeric_valid,
+    selected_rigid_body_names,
+)
 
 
 class FakeClient:
@@ -38,6 +44,12 @@ def main() -> int:
         (9_999_999.0, 9_999_999.0, 9_999_999.0, 9_999_999.0, 0.0, 0.0, 1.0),
         quaternion=True,
     )
+    assert selected_rigid_body_names(Namespace(rigid_body=[], head_rigidbody="head")) == [
+        "head"
+    ]
+    assert selected_rigid_body_names(
+        Namespace(rigid_body=["hmd", "left", "left", "right"], head_rigidbody="legacy")
+    ) == ["hmd", "left", "right"]
     print("capture core tests: OK")
     return 0
 

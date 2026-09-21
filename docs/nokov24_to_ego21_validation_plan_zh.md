@@ -495,3 +495,70 @@ hand24.c3d
 [NOKOV/XINGYING 光学动捕手部模型生成 WiLoR 标签](nokov_optical_mocap_to_wilor_labels.md)
 
 本文件更侧重“真值验证”：先比较同步后的 21 点位置和 21-DOF 角度，不要求第一阶段就生成 WiLoR 的 778 顶点训练标签。
+
+## 17. 2026-09-13 全21点与关节弯曲角评价实现
+
+已新增 `tools/analyze_wilor_nokov_full_hand.py`，它复用已经验证的左右手独立 Marker 映射、
+时间同步、camera2 外参和严格六目融合结果，不重新估计这些参数，也不覆盖原有整手平移/
+五指尖评价目录。
+
+### 17.1 位置指标定义
+
+对每一帧左右手共同有效的点，分别计算各系统的整手质心，并得到局部关节位置：
+
+```text
+p_local(j,t) = p(j,t) - mean_valid_joints(p(t))
+```
+
+随后对每一侧、每一个关节估计一次全序列坐标中位固定偏差并消除，报告局部 ATE；RPE
+直接比较 1/3/15/30 帧窗口内的三维局部位移向量。对应约 33 ms、100 ms、500 ms 和 1 s。
+
+### 17.2 角度指标定义
+
+当前报告评价 15 个三点几何弯曲角：拇指 CMC/MCP/IP，以及其余四指各自的 MCP/PIP/DIP。
+每个角度同时输出：
+
+- 原始绝对角度误差；
+- 移除该角度全序列中位固定偏差后的绝对误差；
+- 33 ms、100 ms、500 ms、1 s 的角度变化 RPE。
+
+这些量是手套表面 Marker 构成的“关节角代理真值”，不是完整 MANO 21-DOF 解剖学角度。
+特别是拇指对掌和 MCP 外展需要稳定的掌局部坐标及关节轴定义，当前不能仅靠三点夹角独立验证。
+
+### 17.3 当前 session 结果
+
+数据：`session_bimanual_20260903_002`，共 1203 个同步帧、2219 个有效手观测；严格六目
+融合接受率 95.93%，左右身份违规为 0。
+
+| 指标 | 中位数 | P95 |
+|---|---:|---:|
+| 全21点局部偏差消除 ATE | 9.46 mm | 51.39 mm |
+| 15角原始绝对误差 | 7.91 deg | 46.46 deg |
+| 15角偏差消除误差 | 5.30 deg | 36.34 deg |
+
+全21点局部位置 RPE 中位数分别为 3.83、6.36、10.34、12.52 mm；15角变化 RPE 中位数
+分别为 2.30、3.84、6.12、7.24 deg。全部 10 条指尖轨迹的 ATE/RPE 与上周
+`wilor_nokov_sequence_metrics_full_v3` 逐项精确一致，说明新分析是在原结果上扩展到全部
+21点，而不是更换评价口径。
+
+结果目录：
+
+```text
+sessions/session_bimanual_20260903_002/evaluation/wilor_nokov_full_21_joint_angle_v1/
+├── summary.json
+├── full_21_joint_angle_report_zh.md
+├── joint_position_error_heatmap.png
+├── joint_angle_error_heatmap.png
+├── camera2_all_21_joint_trajectory_overview.png
+├── camera2_all_21_joint_trajectories.csv
+├── camera2_all_21_joint_trajectory_comparison.mp4
+├── joint_global_ate.csv
+├── joint_local_ate.csv
+├── joint_global_rpe.csv
+├── joint_local_rpe.csv
+├── joint_angle_errors.csv
+└── joint_angle_rpe.csv
+```
+
+腕部 Marker 安装偏高会直接影响 wrist 位置，以及以 wrist 为父点的 CMC/MCP 角度；因此
+正式汇报必须同时给出中位数、P95、有效样本数，并明确“表面 Marker 代理真值”的边界。

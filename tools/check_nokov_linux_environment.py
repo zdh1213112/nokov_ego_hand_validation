@@ -27,6 +27,7 @@ from capture_nokov_hand24 import (  # noqa: E402
     initialize_sdk_client,
     load_sdk,
     read_descriptions,
+    selected_rigid_body_names,
     serializable_descriptions,
 )
 
@@ -46,6 +47,10 @@ def parse_args() -> argparse.Namespace:
         help="wait this long for a live mocap frame after connecting",
     )
     parser.add_argument("--head-rigidbody")
+    parser.add_argument(
+        "--rigid-body", action="append", default=[],
+        help="exact rigid-body name; repeat for a multi-rigid PICO setup",
+    )
     parser.add_argument("--hand-markerset", action="append", default=[])
     parser.add_argument("--expected-hand-markers", type=int, default=24)
     return parser.parse_args()
@@ -118,11 +123,12 @@ def main() -> int:
                     indent=2,
                 ))
                 rigid_names = set(descriptions["rigid_bodies"].values())
-                if args.head_rigidbody and args.head_rigidbody not in rigid_names:
-                    failures.append(
-                        f"head rigid body {args.head_rigidbody!r} is not live; "
-                        f"available={sorted(rigid_names)!r}"
-                    )
+                for name in selected_rigid_body_names(args):
+                    if name not in rigid_names:
+                        failures.append(
+                            f"rigid body {name!r} is not live; "
+                            f"available={sorted(rigid_names)!r}"
+                        )
                 for name in args.hand_markerset:
                     markers = descriptions["marker_sets"].get(name)
                     if markers is None:

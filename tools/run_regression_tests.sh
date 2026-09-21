@@ -5,25 +5,34 @@ SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(cd -- "${SCRIPT_DIR}/.." && pwd)"
 cd -- "${PROJECT_DIR}"
 
-echo "[1/7] Python compilation"
+echo "[1/9] Python compilation"
 python3 -m compileall -q tools ego_wilor/scripts
 
-echo "[2/7] capture core"
+echo "[2/9] capture core"
 python3 tools/test_capture_core.py
 
-echo "[3/7] synchronization core"
+echo "[3/9] synchronization core"
 python3 tools/test_sync_core.py
+python3 tools/test_tracker_rotation_sync.py
+python3 tools/test_motion_event_sync_validation.py
+python3 tools/test_nokov_pose_cleaning.py
 
-echo "[4/7] spatial calibration core"
+echo "[4/9] spatial calibration core"
 python3 tools/test_spatial_calibration_core.py
 
-echo "[5/7] camera alignment core"
+echo "[5/9] PICO Tracker validation core"
+python3 tools/test_pico_tracker_validation_core.py
+
+echo "[6/9] PICO Tracker synthetic pipeline"
+python3 tools/test_pico_tracker_pipeline.py
+
+echo "[7/9] camera alignment core"
 python3 tools/test_camera_alignment_core.py
 
-echo "[6/7] Double-Sphere model"
+echo "[8/9] Double-Sphere model"
 python3 ego_wilor/tests/test_double_sphere.py
 
-echo "[7/7] whitespace check"
+echo "[9/9] whitespace check"
 git diff --check
 
 echo "All repository regression checks passed."

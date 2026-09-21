@@ -72,9 +72,16 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--rigid-only", action="store_true",
-        help="record the selected head rigid body without writing any MarkerSet rows",
+        help="record only selected rigid bodies without writing any MarkerSet rows",
     )
     parser.add_argument("--head-rigidbody", default="head_rigidbody")
+    parser.add_argument(
+        "--rigid-body", action="append", default=[], metavar="NAME",
+        help=(
+            "exact rigid-body name to record; repeat for HMD/left/right Tracker. "
+            "When omitted, --head-rigidbody preserves the legacy behavior"
+        ),
+    )
     parser.add_argument("--expected-hand-markers", type=int, default=24)
     parser.add_argument("--duration", type=float, default=30.0, help="seconds; 0 records until Ctrl+C")
     parser.add_argument("--start-delay", type=float, default=0.0)
@@ -97,6 +104,13 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--overwrite", action="store_true")
     parser.add_argument("--sdk-wheel", type=Path, default=default_wheel)
     return parser.parse_args()
+
+
+def selected_rigid_body_names(args: argparse.Namespace) -> list[str]:
+    """Return de-duplicated selected bodies while preserving legacy CLI behavior."""
+    explicit = list(getattr(args, "rigid_body", []) or [])
+    names = explicit if explicit else [getattr(args, "head_rigidbody", "")]
+    return list(dict.fromkeys(name for name in names if name))
 
 
 def decode_name(value: Any) -> str:
@@ -266,8 +280,9 @@ def validate_assets(args: argparse.Namespace, descriptions: dict[str, Any]) -> l
                     f"expected {args.expected_hand_markers}"
                 )
     available_rigids = set(descriptions["rigid_bodies"].values())
-    if args.head_rigidbody and args.head_rigidbody not in available_rigids:
-        problems.append(f"head rigid body {args.head_rigidbody!r} was not found")
+    for name in selected_rigid_body_names(args):
+        if name not in available_rigids:
+            problems.append(f"rigid body {name!r} was not found")
     return problems
 
 
@@ -359,6 +374,9 @@ def main() -> int:
     if args.rigid_only and args.hand_markerset:
         print("[FAIL] --rigid-only cannot be combined with --hand-markerset", file=sys.stderr)
         return 2
+    if args.rigid_body and not selected_rigid_body_names(args):
+        print("[FAIL] --rigid-body names must not be empty", file=sys.stderr)
+        return 2
     try:
         sdk = load_sdk(args.sdk_wheel)
     except Exception as exc:
@@ -437,9 +455,10 @@ def main() -> int:
     selected_sets = set() if args.rigid_only else (
         set(args.hand_markerset) if args.hand_markerset else None
     )
-    selected_head_ids = {
+    selected_rigid_names = selected_rigid_body_names(args)
+    selected_rigid_ids = {
         rigid_id for rigid_id, name in descriptions["rigid_bodies"].items()
-        if name == args.head_rigidbody
+        if name in selected_rigid_names
     }
     packet_queue: queue.Queue = queue.Queue(maxsize=args.queue_size)
     sentinel = object()
@@ -452,7 +471,9 @@ def main() -> int:
         "callback_errors": 0,
         "last_callback_error": None,
         "observed_marker_counts": {},
-        "observed_head_marker_ids": set(),
+        "observed_rigid_marker_ids": {
+            name: set() for name in selected_rigid_names
+        },
     }
     state_lock = threading.Lock()
 
@@ -505,7 +526,7 @@ def main() -> int:
             for body_index in range(int(frame.nRigidBodies)):
                 body = frame.RigidBodies[body_index]
                 rigid_id = int(body.ID)
-                if args.head_rigidbody and rigid_id not in selected_head_ids:
+                if selected_rigid_names and rigid_id not in selected_rigid_ids:
                     continue
                 name = descriptions["rigid_bodies"].get(rigid_id, f"id:{rigid_id}")
                 values = (
@@ -523,7 +544,7 @@ def main() -> int:
                 for marker_index in range(int(body.nMarkers)):
                     point = tuple(float(body.Markers[marker_index][axis]) for axis in range(3))
                     marker_id = int(body.MarkerIDs[marker_index])
-                    state["observed_head_marker_ids"].add(marker_id)
+                    state["observed_rigid_marker_ids"].setdefault(name, set()).add(marker_id)
                     rigid_marker_rows.append({
                         "frame_no": frame_no, "device_timestamp_raw": device_timestamp,
                         "receive_perf_ns": receive_perf_ns, "receive_unix_ns": receive_unix_ns,
@@ -681,7 +702,10 @@ def main() -> int:
         output / "marker_names.txt", descriptions["marker_sets"],
         ["__record_no_markersets__"] if args.rigid_only else args.hand_markerset,
     )
-    head_marker_ids = sorted(int(value) for value in state["observed_head_marker_ids"])
+    observed_rigid_marker_ids = {
+        name: sorted(int(value) for value in marker_ids)
+        for name, marker_ids in state["observed_rigid_marker_ids"].items()
+    }
     calibration_dir = output.parent / "calibration"
     calibration_dir.mkdir(parents=True, exist_ok=True)
     head_definition_path = calibration_dir / "head_rigidbody_definition.json"
@@ -691,12 +715,20 @@ def main() -> int:
             existing_head_definition = json.loads(head_definition_path.read_text(encoding="utf-8-sig"))
         except (OSError, json.JSONDecodeError):
             existing_head_definition = None
-    if not existing_head_definition or existing_head_definition.get("status") == "PLACEHOLDER_DO_NOT_USE":
+    if (
+        len(selected_rigid_names) == 1
+        and (
+            not existing_head_definition
+            or existing_head_definition.get("status") == "PLACEHOLDER_DO_NOT_USE"
+        )
+    ):
+        selected_name = selected_rigid_names[0]
+        head_marker_ids = observed_rigid_marker_ids.get(selected_name, [])
         head_definition_path.write_text(
             json.dumps({
                 "schema": "nokov_head_rigidbody_definition_v1",
                 "status": "captured_definition_needs_extrinsic_calibration",
-                "rigid_body_name": args.head_rigidbody,
+                "rigid_body_name": selected_name,
                 "marker_ids": head_marker_ids,
                 "marker_names": [f"marker_id:{value}" for value in head_marker_ids],
                 "marker_positions_head_mm": None,
@@ -704,6 +736,31 @@ def main() -> int:
                 "recommended_marker_count": 4,
                 "source_capture": str(output),
                 "notes": "Marker IDs came from live SDK frames; T_head_ego_base is still required.",
+            }, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+
+    if args.rigid_body:
+        rigid_definitions_path = calibration_dir / "rigid_body_definitions.json"
+        rigid_definitions_path.write_text(
+            json.dumps({
+                "schema": "nokov_rigid_body_definitions_v1",
+                "status": "captured_definitions_need_extrinsic_calibration",
+                "source_capture": str(output),
+                "rigid_bodies": [
+                    {
+                        "rigid_body_name": name,
+                        "marker_ids": observed_rigid_marker_ids.get(name, []),
+                        "marker_names": [
+                            f"marker_id:{value}"
+                            for value in observed_rigid_marker_ids.get(name, [])
+                        ],
+                        "minimum_marker_count": 3,
+                        "recommended_marker_count": 4,
+                    }
+                    for name in selected_rigid_names
+                ],
+                "notes": "Marker IDs came from live SDK frames; fixed device extrinsics are still required.",
             }, ensure_ascii=False, indent=2) + "\n",
             encoding="utf-8",
         )
@@ -721,15 +778,24 @@ def main() -> int:
         "ended_unix_ns": ended_unix_ns,
         "duration_s": (ended_perf_ns - started_perf_ns) / 1e9,
         "position_unit": "mm",
-        "capture_mode": "rigid_only" if args.rigid_only else "hand_and_rigid",
+        "capture_mode": (
+            "multi_rigid" if args.rigid_only and len(selected_rigid_names) > 1
+            else "rigid_only" if args.rigid_only
+            else "hand_and_rigid"
+        ),
         "selected_hand_markersets": (
             [] if args.rigid_only else (args.hand_markerset or "all")
         ),
         "expected_hand_markers": args.expected_hand_markers,
-        "head_rigidbody_name": args.head_rigidbody,
+        "head_rigidbody_name": args.head_rigidbody if not args.rigid_body else None,
+        "selected_rigid_bodies": selected_rigid_names,
         "frame_rate_hz_from_description": descriptions["frame_rate_hz"],
         "observed_marker_counts": observed_counts,
-        "head_marker_ids": head_marker_ids,
+        "head_marker_ids": (
+            observed_rigid_marker_ids.get(selected_rigid_names[0], [])
+            if len(selected_rigid_names) == 1 else []
+        ),
+        "rigid_body_marker_ids": observed_rigid_marker_ids,
         "rows": writer.counts,
         "callback_frames": state["callback_frames"],
         "startup_callback_frames": callback_dispatch["startup_frames"],
@@ -764,8 +830,9 @@ def main() -> int:
         return 2
     if state["dropped_frames"]:
         print("[WARN] queue drops occurred; reduce other load or increase --queue-size")
-    if len(head_marker_ids) < 3:
-        print("[WARN] fewer than three head rigid-body markers were observed")
+    for name in selected_rigid_names:
+        if len(observed_rigid_marker_ids.get(name, [])) < 3:
+            print(f"[WARN] fewer than three markers were observed for rigid body {name!r}")
     print(f"Capture complete: {output}")
     return 0
 

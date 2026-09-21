@@ -16,6 +16,7 @@ duration="0"
 start_delay="5"
 queue_size="1024"
 multicast_address=""
+rigid_bodies=()
 
 usage() {
   cat <<'EOF'
@@ -23,9 +24,11 @@ Usage:
   capture_nokov_linux.sh --session NAME [options]
 
 Options:
-  --mode rigid|bimanual       default: bimanual
+  --mode rigid|bimanual|multi-rigid
+                              default: bimanual
   --server ADDRESS            default: 10.1.1.198
   --head-rigidbody NAME       default: head_rigidbody
+  --rigid-body NAME           repeat for HMD/left/right Tracker in multi-rigid mode
   --left-hand NAME            default: Body1_Left
   --right-hand NAME           default: Body1_Right
   --duration SECONDS          0 means until Ctrl+C; default: 0
@@ -44,6 +47,7 @@ while [[ $# -gt 0 ]]; do
     --mode) mode="${2:-}"; shift 2 ;;
     --server) server="${2:-}"; shift 2 ;;
     --head-rigidbody) head_body="${2:-}"; shift 2 ;;
+    --rigid-body) rigid_bodies+=("${2:-}"); shift 2 ;;
     --left-hand) left_hand="${2:-}"; shift 2 ;;
     --right-hand) right_hand="${2:-}"; shift 2 ;;
     --duration) duration="${2:-}"; shift 2 ;;
@@ -64,10 +68,20 @@ if [[ ! "${session_name}" =~ ^[A-Za-z0-9._-]+$ ]]; then
   echo "error: session name may contain only letters, digits, dot, underscore and hyphen" >&2
   exit 2
 fi
-if [[ "${mode}" != "rigid" && "${mode}" != "bimanual" ]]; then
-  echo "error: --mode must be rigid or bimanual" >&2
+if [[ "${mode}" != "rigid" && "${mode}" != "bimanual" && "${mode}" != "multi-rigid" ]]; then
+  echo "error: --mode must be rigid, bimanual or multi-rigid" >&2
   exit 2
 fi
+if [[ "${mode}" == "multi-rigid" && ${#rigid_bodies[@]} -eq 0 ]]; then
+  echo "error: multi-rigid mode requires repeated --rigid-body NAME arguments" >&2
+  exit 2
+fi
+for rigid_body in "${rigid_bodies[@]}"; do
+  if [[ -z "${rigid_body}" ]]; then
+    echo "error: --rigid-body names must not be empty" >&2
+    exit 2
+  fi
+done
 if [[ ! -x "${PYTHON_RUN}" ]]; then
   echo "error: Python runner is missing: ${PYTHON_RUN}" >&2
   exit 2
@@ -81,6 +95,9 @@ mkdir -p \
   "${session_dir}/calibration" \
   "${session_dir}/config" \
   "${session_dir}/evaluation"
+if [[ "${mode}" == "multi-rigid" ]]; then
+  mkdir -p "${session_dir}/pico"
+fi
 
 command=(
   "${PYTHON_RUN}" "${SCRIPT_DIR}/capture_nokov_hand24.py"
@@ -99,6 +116,11 @@ if [[ -n "${multicast_address}" ]]; then
 fi
 if [[ "${mode}" == "rigid" ]]; then
   command+=(--rigid-only)
+elif [[ "${mode}" == "multi-rigid" ]]; then
+  command+=(--rigid-only)
+  for rigid_body in "${rigid_bodies[@]}"; do
+    command+=(--rigid-body "${rigid_body}")
+  done
 else
   command+=(
     --hand-markerset "${left_hand}"

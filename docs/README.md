@@ -12,6 +12,8 @@
 ## 采集与时间/空间标定
 
 - [头环刚体—IMU 时间同步](head_rigidbody_imu_time_sync_zh.md)
+- [PICO Tracker—NOKOV 时间同步说明](pico_tracker_nokov_time_synchronization_zh.md)：主机时钟先验、Tracker 旋转微调、分块验证及 `_005` 实际结果。
+- [PICO Tracker—NOKOV 现场操作清单](pico_tracker_nokov_operator_runbook_zh.md)：从冒烟采集到最终结果的逐条命令。
 - [PICO Motion Tracker—NOKOV 6DoF 真值系统开发与测试手册](pico_tracker_nokov_ground_truth_development_zh.md)
 - [2026-08-27 数据结果](head_sync_dataset_results_20260827.md)
 - [NOKOV 文件分析报告](nokov_file_analysis_report_zh.md)
