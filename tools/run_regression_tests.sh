@@ -25,6 +25,10 @@ python3 tools/test_pico_tracker_validation_core.py
 
 echo "[6/9] PICO Tracker synthetic pipeline"
 python3 tools/test_pico_tracker_pipeline.py
+python3 -m unittest discover -s tools -p 'test_tcp_*.py'
+python3 -m unittest discover -s tools -p 'test_pico_clean_trajectory.py'
+python3 -m unittest discover -s tools -p 'test_pico_fresh_raw_calibration.py'
+python3 -m unittest discover -s tools -p 'test_pico_multisession_mount.py'
 
 echo "[7/9] camera alignment core"
 python3 tools/test_camera_alignment_core.py

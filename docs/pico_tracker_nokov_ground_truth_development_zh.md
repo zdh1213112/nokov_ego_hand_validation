@@ -1571,3 +1571,12 @@ PICO timestamp 非单调       = 0
 
 任一阶段返回 `needs_review/fail` 时统一入口会停止；应先检查对应 JSON 和同步图，而不是
 跳过质量门继续生成一个看似完整的最终数字。
+
+```bash
+python3 tools/evaluate_pico_nokov_endpoint_displacement.py \
+  --session-dir sessions/session_pico_nokov_20260924_001 \
+  --pair left,PC2310MLL6151677G,pico_tracker_left \
+  --pair right,PC2310MLL6151686G,pico_tracker_right \
+  --head-rigid pico_hmd \
+  --window-s 0.5
+```

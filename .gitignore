@@ -108,3 +108,15 @@ output/
 outputs/
 logs/
 *.log
+
+# Local analysis output and imported CAD/model assets
+/artifacts/
+/taccap/
+
+# Workstation-specific report preparation scripts
+/tools/build_report_20260923.py
+/tools/integrate_report_summaries_20260923.py
+/tools/reorganize_report_sections_20260923.py
+/tools/plot_hmd_displacement_ch7.py
+/tools/plot_nokov_baseline_ch5.py
+/tools/plot_umi_displacement_ch6.py

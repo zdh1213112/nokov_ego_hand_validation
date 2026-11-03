@@ -1,0 +1,48 @@
+{
+  "schema": "tcp_tip_config_v1",
+  "synthetic_only": false,
+  "same_host_clock": true,
+  "tcp_definition": "夹爪保持闭合，以闭合尖端上选定的同一物理点作为TCP，所有定点采样重复接触同一个固定定位点",
+  "axis_definition": "",
+  "cad_same_tcp_definition": false,
+  "cad_source_python": "/home/zdh/xense-taccap-lerobot_zdh/src/lerobot/robots/taccap_gripper/ee_transform.py",
+  "mount_json": null,
+  "mount_installation_confirmed": false,
+  "pairs": {
+    "left": {
+      "serial": "PC2310MLL6151677G",
+      "rigid_body": "pico_tracker_left"
+    },
+    "right": {
+      "serial": "PC2310MLL6151686G",
+      "rigid_body": "pico_tracker_right"
+    }
+  },
+  "quality": {
+    "trim_s": 0.25,
+    "min_interval_s": 0.5,
+    "min_samples": 20,
+    "max_native_gap_s": 0.05,
+    "state_guard_s": 1.0,
+    "bad_guard_s": 0.1,
+    "max_step_mm": 100.0,
+    "max_step_deg": 30.0,
+    "max_nokov_static_mm": 1.0,
+    "max_pico_static_mm": 2.0,
+    "max_static_deg": 0.5,
+    "marker_count": 5,
+    "marker_rms_mm": 0.75,
+    "marker_pair_rms_mm": 0.75,
+    "marker_origin_mm": 0.25,
+    "marker_rotation_deg": 1.0,
+    "min_pivot_poses": 6,
+    "min_check_poses": 3,
+    "max_condition": 10000.0,
+    "huber_delta_mm": 1.0,
+    "axis_min_span_m": 0.05,
+    "axis_max_lateral_mm": 1.0,
+    "axis_max_rotation_deg": 0.5,
+    "axes_orthogonality_deg": 5.0
+  },
+  "validation_limits": {}
+}

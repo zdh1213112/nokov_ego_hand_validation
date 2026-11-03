@@ -39,6 +39,11 @@ def parse_args() -> argparse.Namespace:
         metavar="NAME,TX,TY,TZ,QW,QX,QY,QZ",
         help="optional T_Tracker_TCP from ee_transform.py; repeat per pair name",
     )
+    parser.add_argument(
+        "--tcp-reference-json", type=Path,
+        help="independent result.json from calibrate_tcp_tip.py; use measured T_body_tcp as truth, "
+             "and measured T_tracker_tcp as prediction unless --tcp-transform overrides it",
+    )
     parser.add_argument("--max-p95-position-mm", type=float, default=30.0)
     parser.add_argument("--max-p95-rotation-deg", type=float, default=5.0)
     parser.add_argument("--no-plot", action="store_true")
@@ -80,6 +85,34 @@ def parse_tcp_transforms(values: list[str]) -> dict[str, np.ndarray]:
         matrix[:3, 3] = numbers[:3]
         result[name] = matrix
     return result
+
+
+def load_tcp_reference(path, calibration, session, allow_review=False, allow_same_session=False):
+    """Keep an independently measured body->TCP reference separate from prediction."""
+    from tcp_pivot_core import matrix
+
+    ref = json.loads(path.read_text(encoding="utf-8-sig"))
+    if ref.get("schema") != "tcp_tip_calibration_v1":
+        raise RuntimeError("unsupported independent TCP reference schema")
+    if ref.get("status") != "complete" and not allow_review:
+        raise RuntimeError("TCP reference needs review; inspect it or use --allow-needs-review-calibration")
+    if Path(ref["source"]["session_dir"]).resolve() == session and not allow_same_session:
+        raise RuntimeError("TCP evaluation must use a different session from TCP fitting; use --allow-same-session for diagnostics")
+    truth, predicted = {}, {}
+    for name, rec in ref["pairs"].items():
+        if name not in calibration["pairs"]:
+            raise RuntimeError(f"TCP reference pair {name!r} is absent from the evaluation mount")
+        mount = calibration["pairs"][name]
+        for key in ("pico_tracker_serial", "nokov_tracker_rigid_body"):
+            if rec[key] != mount[key]:
+                raise RuntimeError(f"TCP reference identity mismatch: {name}.{key}")
+        if rec.get("measurement") != "full_pose":
+            raise RuntimeError(f"{name}: independent 6DoF evaluation requires a full_pose TCP reference")
+        truth[name] = matrix(rec["T_body_tcp"]["matrix"])
+        predicted[name] = matrix(rec["T_tracker_tcp"]["matrix"])
+    if not truth:
+        raise RuntimeError("independent TCP reference contains no pairs")
+    return truth, predicted
 
 
 def append_metric_rows(
@@ -248,6 +281,15 @@ def main() -> int:
                 "for diagnostics only"
             )
         session = args.session_dir.resolve()
+        tcp_reference = {}
+        if args.tcp_reference_json:
+            tcp_reference, measured_tcp = load_tcp_reference(
+                args.tcp_reference_json, calibration, session,
+                args.allow_needs_review_calibration, args.allow_same_session,
+            )
+            if set(tcp) - set(tcp_reference):
+                raise RuntimeError("every --tcp-transform pair needs an independent reference when --tcp-reference-json is used")
+            tcp = {**measured_tcp, **tcp}
         calibration_session = Path(calibration["source"]["session_dir"]).resolve()
         if session == calibration_session and not args.allow_same_session:
             raise RuntimeError(
@@ -303,7 +345,8 @@ def main() -> int:
             tcp_predicted = None
             tcp_truth = None
             if name in tcp:
-                tcp_truth = world_truth @ tcp[name][None]
+                tcp_truth = (data.nokov_tracker_rigid @ tcp_reference[name][None]
+                             if name in tcp_reference else world_truth @ tcp[name][None])
                 tcp_predicted = world_predicted @ tcp[name][None]
                 tcp_position, tcp_rotation = pose_errors(tcp_truth, tcp_predicted)
             item.update({
@@ -371,13 +414,18 @@ def main() -> int:
                     "position_error_mm": tcp_position,
                     "rotation_error_deg": tcp_rotation,
                     "truth_definition": (
+                        "Raw NOKOV rigid-body pose composed with independently measured T_body_tcp"
+                        if name in tcp_reference else
                         "NOKOV rigid-body pose composed with the calibrated rigid-to-Tracker "
                         "extrinsic and the same configured Tracker-to-TCP CAD transform"
                     ),
                     "limitation": (
+                        "Independent TCP geometry; quality, time synchronization and unchanged rigid-body definition still apply."
+                        if name in tcp_reference else
                         "Validates the runtime TCP trajectory assuming Tracker-to-TCP is correct; "
                         "it does not independently validate that shared CAD transform."
                     ),
+                    "independent_reference_json": str(args.tcp_reference_json.resolve()) if name in tcp_reference else None,
                 }
                 if name in tcp else None
             ),

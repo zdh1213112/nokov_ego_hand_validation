@@ -17,6 +17,7 @@ start_delay="5"
 queue_size="1024"
 multicast_address=""
 rigid_bodies=()
+interactive_events="false"
 
 usage() {
   cat <<'EOF'
@@ -34,6 +35,7 @@ Options:
   --duration SECONDS          0 means until Ctrl+C; default: 0
   --start-delay SECONDS       default: 5
   --queue-size N              default: 1024
+  --interactive-events        type contact/direction labels; q then Enter stops
   --multicast-address GROUP   override SDK multicast group (normally unset)
   -h, --help
 
@@ -53,6 +55,7 @@ while [[ $# -gt 0 ]]; do
     --duration) duration="${2:-}"; shift 2 ;;
     --start-delay) start_delay="${2:-}"; shift 2 ;;
     --queue-size) queue_size="${2:-}"; shift 2 ;;
+    --interactive-events) interactive_events="true"; shift ;;
     --multicast-address) multicast_address="${2:-}"; shift 2 ;;
     -h|--help) usage; exit 0 ;;
     *) echo "error: unknown option: $1" >&2; usage >&2; exit 2 ;;
@@ -113,6 +116,9 @@ if [[ -f "${SDK_WHEEL}" ]]; then
 fi
 if [[ -n "${multicast_address}" ]]; then
   command+=(--multicast-address "${multicast_address}")
+fi
+if [[ "${interactive_events}" == "true" ]]; then
+  command+=(--interactive-events)
 fi
 if [[ "${mode}" == "rigid" ]]; then
   command+=(--rigid-only)

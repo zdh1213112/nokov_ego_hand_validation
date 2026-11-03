@@ -186,7 +186,7 @@ cd /home/zdh/nokov_ego_hand_validation
 conda activate nokov-ego-validation
 
 ./tools/capture_nokov_linux.sh \
-  --session session_pico_cal_20260908_001 \
+  --session session_pico_cal_20261102_001 \
   --mode multi-rigid \
   --server 10.1.1.198 \
   --rigid-body pico_hmd \
@@ -214,6 +214,23 @@ lerobot-teleoperate \
   --robot.left_tracker_serial=LEFT_SERIAL \
   --robot.right_tracker_serial=RIGHT_SERIAL \
   --robot.tracker_validation_output_dir=/home/zdh/nokov_ego_hand_validation/sessions/session_pico_cal_20260908_001/pico \
+  --fps=30 \
+  --display_data=true
+```
+```bash
+lerobot-teleoperate \
+  --robot.type=bi_taccap_gripper \
+  --robot.id=0 \
+  --robot.enable_tracker=true \
+  --robot.enable_head_camera=false \
+  --robot.enable_tactile=false \
+  --robot.left_enable_gripper=false \
+  --robot.right_enable_gripper=false \
+  --robot.left_enable_wrist_camera=false \
+  --robot.right_enable_wrist_camera=false \
+  --robot.left_tracker_serial=PC2310MLL6151677G \
+  --robot.right_tracker_serial=PC2310MLL6151686G \
+  --robot.tracker_validation_output_dir=/home/zdh/nokov_ego_hand_validation/sessions/session_pico_cal_20261102_001/pico \
   --fps=30 \
   --display_data=true
 ```

@@ -24,6 +24,18 @@
 
 ## Commands
 
+### 闭合夹爪 TCP 实测标定
+
+复用 PICO validation sidecar 和 Nokov 采集，通过起止事件提取稳定姿态，完成安装标定、定点位置、可选方向、独立检查和 CAD 比较：
+
+```bash
+python3 tools/calibrate_tcp_tip.py --init-config /tmp/my_tcp_config.json
+# 填写物理 TCP 定义和左右身份，按操作说明采集后运行：
+python3 tools/calibrate_tcp_tip.py --session-dir sessions/SESSION_NAME --config /tmp/my_tcp_config.json
+```
+
+详细两端启动命令、采样标签和输出说明见 [TCP 标定操作说明](../docs/tcp_tip_calibration_runbook_zh.md)。Nokov shell 入口现支持 `--interactive-events`。只有方向基准数据齐备时才输出完整实测矩阵，候选参数不会自动写入运行配置。
+
 ### NOKOV Tracker 刚体单独位移输出
 
 如果只需要查看 NOKOV 中左右 Tracker 刚体的位移，不需要启动
@@ -84,6 +96,50 @@ python3 tools/evaluate_pico_nokov_endpoint_displacement.py \
 不替代正式设备时间同步。位移模长不需要世界轴向映射；但如果设备发生明显旋转，PICO设备
 中心与NOKOV刚体中心不重合会产生杠杆臂位移，尤其不能把头显结果直接表述为设备中心的
 绝对位置精度。程序会同时输出NOKOV旋转量和PICO最大单帧跳变量作为判断依据。
+
+### 右 Tracker 中间干净运动段：同步后的逐帧轨迹对比
+
+已有 `calibrate_pico_tracker_nokov_fresh_raw.py` 的 `result.json` 和
+`native_reconstructions.npz` 时，使用训练块冻结的时钟、残余时延、世界对齐和安装外参，
+比较同一个 Tracker 定位原点的完整三维轨迹：
+
+```bash
+python3 tools/evaluate_pico_nokov_clean_trajectory.py \
+  --calibration-dir artifacts/pico_mount_calibration_20261103 \
+  --output-dir artifacts/pico_clean_trajectory_20261103
+```
+
+输出 `index.html`、各组离线交互轨迹图、`overview.png`、逐帧 CSV、`summary.json`
+和中文 `report.md`。共同区间首尾默认各去掉 0.5 秒；运动支持由 NOKOV 自身确定，
+异常状态和 Marker 不可信段保留为空缺，不根据两系统误差大小筛选、不平滑误差曲线。
+统计分别列出全部干净运动帧和未参与拟合的奇数 8 秒块留出帧。输出采用完整采样率，
+因此不同于原标定报告约 10 Hz 的稀疏留出统计。时间配准沿用训练段的联合拟合，
+不代表单独通过独立同步验收。可以重复 `--session-dir` 选择部分原标定录制。
+
+七点等新布局可先用 `calibrate_pico_tracker_nokov_raw_layout.py` 重建统一刚体坐标，
+通过重复 `--session-dir` 选择录制，并指定 `--rigid-body`、`--marker-count` 和
+`--output-dir`。轨迹评估的 `--calibration-dir` 应指向对应布局的输出目录。
+
+进一步生成误差分析、干净片段动画和完整时间播放：
+
+```bash
+python3 tools/analyze_pico_clean_trajectory_errors.py \
+  --calibration-dir artifacts/MOUNT_CALIBRATION \
+  --trajectory-dir artifacts/TRAJECTORY_EVALUATION
+python3 tools/render_pico_clean_trajectory_animation.py \
+  --trajectory-dir artifacts/TRAJECTORY_EVALUATION
+python3 tools/render_pico_full_trajectory_animation.py \
+  --calibration-dir artifacts/MOUNT_CALIBRATION \
+  --trajectory-dir artifacts/TRAJECTORY_EVALUATION
+```
+
+完整时间播放保留低质量区间，可信段使用原 Marker 重建位姿，其他有数值区间用同一
+参考坐标下的原始 NOKOV SDK 位姿供诊断，缺测时继续计时并明确显示。该视图不改变
+原干净段误差统计；原始诊断差不能混入可信真值误差。
+
+Python 依赖见 `requirements-calibration.txt`。动画另需系统安装 `ffmpeg`；中文标题
+需要可用的 CJK 字体（默认使用 Noto Sans CJK JP）。`artifacts/`、采集 session 和
+外部 `taccap/` CAD 资源保留在本地，不随源码提交。
 
 ### 头显混合运动：跨数据集安装外参校正（探索性）
 

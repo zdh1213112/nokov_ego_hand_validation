@@ -215,6 +215,35 @@ def main() -> int:
         assert summary["status"] == "pass"
         assert summary["pairs"]["left"]["relative_to_head"]["position_error_mm"]["p95"] < 1.0
 
+        # The independent TCP reference stays fixed while prediction is changed
+        # by 50 mm. Sharing the prediction transform on both sides would hide it.
+        mount_record = json.loads(calibration.read_text())["pairs"]["left"]
+        measured_f = transform([.15, .02, -.04], [0, 0, 0])
+        measured_z = np.asarray(mount_record["T_Bs_Ts"]["matrix"]) @ measured_f
+        tcp_reference = session / "calibration" / "synthetic_tcp_reference.json"
+        tcp_reference.write_text(json.dumps({
+            "schema": "tcp_tip_calibration_v1", "status": "complete", "synthetic_only": True,
+            "source": {"session_dir": str(session)},
+            "pairs": {"left": {
+                "measurement": "full_pose", "pico_tracker_serial": "serial-left",
+                "nokov_tracker_rigid_body": "pico_tracker_left",
+                "T_tracker_tcp": {"matrix": measured_f.tolist()},
+                "T_body_tcp": {"matrix": measured_z.tolist()},
+            }},
+        }))
+        independent_output = session / "evaluation" / "independent_tcp"
+        run([
+            sys.executable, str(tools / "evaluate_pico_tracker_nokov.py"),
+            "--session-dir", str(session), "--calibration-json", str(calibration),
+            "--tcp-reference-json", str(tcp_reference),
+            "--tcp-transform", "left,0.20,0.02,-0.04,1,0,0,0",
+            "--max-p95-position-mm", "200", "--output-dir", str(independent_output),
+            "--no-plot", "--allow-same-session",
+        ])
+        independent = json.loads((independent_output / "summary.json").read_text())
+        assert 49 < independent["pairs"]["left"]["tcp"]["position_error_mm"]["mean"] < 51
+        assert "independently measured T_body_tcp" in independent["pairs"]["left"]["tcp"]["truth_definition"]
+
         axis_mapping = session / "calibration" / "pico_nokov_world_axis_mapping.json"
         run([
             sys.executable, str(tools / "calibrate_pico_nokov_world_axes.py"),
