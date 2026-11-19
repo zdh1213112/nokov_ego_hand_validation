@@ -21,6 +21,7 @@
 
 ## 坐标链与视觉验证
 
+- [EGO-4B AprilTag 跟踪](https://github.com/XenseRobotics-AI/ego-apriltag/blob/main/README_EGO_4B.md#2-运行完整处理命令) 提供 30 mm 标签的 CUDA 跟踪命令。和 NOKOV 做逐帧对照时，使用 `--no-filter` 并读取 `global_poses.csv` 中的 `raw_t_m_*` 和 `raw_q_*`。
 - [坐标链逐层诊断](coordinate_chain_diagnosis_zh.md)
 - [NOKOV/WiLoR 相机投影可视化](nokov_wilor_camera_overlay_zh.md)
 - [NOKOV 24 点到 EGO/WiLoR 21 点方案](nokov24_to_ego21_validation_plan_zh.md)
