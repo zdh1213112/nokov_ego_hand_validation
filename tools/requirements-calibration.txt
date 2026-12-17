@@ -1,5 +1,4 @@
--r requirements-sync.txt
-scipy>=1.8
+-r requirements-umi2.txt
 opencv-python-headless>=4.5
 plotly>=5.0
 Pillow>=8.0

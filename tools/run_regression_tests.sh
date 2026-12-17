@@ -16,6 +16,7 @@ python3 tools/test_sync_core.py
 python3 tools/test_tracker_rotation_sync.py
 python3 tools/test_motion_event_sync_validation.py
 python3 tools/test_nokov_pose_cleaning.py
+python3 tools/test_umi2_nokov.py
 
 echo "[4/9] spatial calibration core"
 python3 tools/test_spatial_calibration_core.py

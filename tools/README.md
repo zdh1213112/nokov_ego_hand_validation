@@ -24,6 +24,10 @@
 
 ## Commands
 
+### UMI2 双爪相机坐标精度验证
+
+[标定、对时及验收说明](../docs/umi2_nokov_validation_zh.md)。使用 `tools/compare_umi2_nokov.py` 一次跑完标定、SDK 与固定标记点对照、IMU 复核和多段报告。已有冻结标定时，用 `tools/evaluate_umi2_nokov.py` 验证单段。两者都在 `cam_0` 中比较左右参考码中心。
+
 ### 闭合夹爪 TCP 实测标定
 
 复用 PICO validation sidecar 和 Nokov 采集，通过起止事件提取稳定姿态，完成安装标定、定点位置、可选方向、独立检查和 CAD 比较：
