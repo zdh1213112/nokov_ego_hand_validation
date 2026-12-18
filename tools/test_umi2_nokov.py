@@ -9,11 +9,49 @@ from scipy.spatial.transform import Rotation
 
 from compare_umi2_nokov import check_interval, exported_track, match, statistics
 from evaluate_umi2_nokov import fit_head, load_tracking, score, summarize
-from umi2_head import gyro_check, stable_head, vector_clock
+from umi2_head import fuse_head_rotations, gyro_check, stable_head, vector_clock
 from umi2_reference import marker_registration, sample
 
 
 class Umi2ValidationTests(unittest.TestCase):
+    def test_head_fusion_preserves_motion_and_translation(self):
+        t = np.arange(101)*20000
+        ns = np.arange(1001)*2000000
+        # Gyro x maps to head y. An arbitrary initial world orientation must cancel.
+        basis = np.eye(4)
+        basis[:3, :3] = Rotation.from_euler("z", 90., degrees=True).as_matrix()
+        imu = (ns, np.tile([2., 0., 0.], (len(ns), 1)),
+               dict(timeshift_cam_imu=0., T_cam_imu=basis))
+        path = np.tile(np.eye(4), (len(t), 1, 1))
+        path[:, :3, :3] = (Rotation.from_euler("x", .7) *
+                            Rotation.from_euler("y", t*2.e-6)).as_matrix()
+        path[:, 0, 3] = np.arange(len(t))*.02
+        exact, _ = fuse_head_rotations(path, t, imu, np.eye(4))
+        np.testing.assert_allclose(exact, path, atol=1.e-10)
+        optical = path.copy()
+        optical[50, :3, :3] = path[50, :3, :3] @ Rotation.from_euler("x", .04).as_matrix()
+        fused, audit = fuse_head_rotations(optical, t, imu, np.eye(4))
+        self.assertEqual(audit["fused"], len(path))
+        np.testing.assert_array_equal(fused[:, :3, 3], path[:, :3, 3])
+        self.assertLess(np.linalg.norm(fused[50]-path[50]), .01)
+        self.assertGreater(np.linalg.norm(optical[50]-path[50]), .04)
+
+    def test_head_fusion_splits_at_sensor_gaps(self):
+        t = np.arange(21)*20000
+        ns = np.arange(201)*2000000
+        ns = ns[(ns <= 160000000) | (ns >= 240000000)]
+        imu = (ns, np.zeros((len(ns), 3)), dict(timeshift_cam_imu=0., T_cam_imu=np.eye(4)))
+        path = np.tile(np.eye(4), (len(t), 1, 1))
+        path[10:, :3, :3] = Rotation.from_euler("x", .5).as_matrix()
+        path[16] = np.nan
+        path[17:, :3, :3] = Rotation.from_euler("x", .9).as_matrix()
+        fused, audit = fuse_head_rotations(path, t, imu, np.eye(4))
+        np.testing.assert_allclose(fused, path, atol=1.e-12)
+        self.assertEqual(audit["missing"], 1)
+        self.assertGreaterEqual(audit["optical_fallback"], 3)
+        with self.assertRaisesRegex(ValueError, "coverage"):
+            fuse_head_rotations(path, t+10000000, imu, np.eye(4))
+
     def test_comparison_uses_shared_reference_and_sdk_speed(self):
         stamps = np.arange(3)*10000
         poses = np.tile(np.eye(4), (3, 1, 1))

@@ -116,3 +116,22 @@ T_cam0_tag = inverse(T_world_head @ T_head_cam0) @ T_world_hand @ T_hand_tag
 - `summary.json` 分左右和合计给出均值、P95、有效数量、缺失数量及真值不可用数量。高速按相机系下真值中心速度大于 0.5 m/s 分组。整体统计含视觉恢复和插值，另外单列视觉及插值。合计按可评分单爪位姿加权。
 - `per_pose.csv` 保留逐帧状态、参考有效性、速度和误差。缺失与无真值可能重叠。跨段汇总应合并逐帧记录再求分位数。
 - `overlaps_training` 表示时间范围是否与标定段重叠。验收需排除重叠段，还需另行确认测试数据未用于调参。结果包含头部与夹爪安装外参、对时和动捕本身的不确定性。
+
+## 可选复核双爪 TCP 与头部旋转波动
+
+使用同一段的 `stable_clock` 对时结果和冻结的标定。将 `EXTRINSICS` 指向按当前 TacCap 2 URDF 导出的 `extrinsics.json`，其中 `hands[side].tags[参考码 ID].tag_from_tcp` 是以米为单位的 4×4 刚体变换。确认实物版本、左右爪和参考码对应。此项同时需要原始 EGO 录像和对时文件，输出选择空目录。
+
+```bash
+python3 tools/compare_umi2_tcp_imu.py \
+  --tracking "$TEST_TRACKING" --ego "$TEST_EGO" --nokov "$TEST_NOKOV" \
+  --extrinsics "$EXTRINSICS" \
+  --calibration output/umi2/compare_01/stable_clock/calibration/calibration.json \
+  --clock output/umi2/compare_01/stable_clock/test_01/head_clock.json \
+  --output output/umi2/tcp_01
+```
+
+缺少曝光时刻时另传对应的 `--exposure-offset-us`。工具保留原始光学参考，另用头部陀螺仪积分和光学姿态约束旋转漂移。漂移采用双向高斯加权，标准差 100 ms，单侧窗口 300 ms，供离线分析。头部平移、双爪动捕、视觉轨迹与对时均不变。
+
+- `tcp_poses.npz` 中每个夹爪的 `fused_body`、`fused_tag`、`fused` 为融合参考在 cam_0 下的 SDK 刚体、参考码和名义 TCP 位姿。`optical` 对应纯光学头部姿态。`visual_tag` 和 `visual` 分别为滤波视觉码和名义 TCP。键名带 `left_` 或 `right_` 前缀。
+- `comparison.csv` 和 `summary.json` 对比相同样本。`midpoint_mm` 为动捕 TCP 中间帧偏离前后两帧匀速预测的距离，包含真实加速度。若视觉侧也使用头部 IMU，融合结果不能用作独立真值。
+- 两侧都用 `T_cam0_tcp = T_cam0_tag @ T_tag_tcp`。同一名义外参会掩盖共同建模偏差。测量实物指尖绝对精度需另用独立接触点或指尖跟踪基准，并记录夹爪开合状态。
